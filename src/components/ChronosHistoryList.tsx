@@ -1,6 +1,6 @@
 'use client';
 
-import { GitBranch, Save, Edit, Type, Bookmark, Trash2, Calendar, Pin, PinOff } from 'lucide-react';
+import { Save, Edit, Type, Bookmark, Trash2, Pin, PinOff } from 'lucide-react';
 import ChronosLogo from './ChronosLogo';
 
 interface Snapshot {

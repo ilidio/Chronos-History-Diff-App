@@ -1,7 +1,7 @@
 {
   "name": "chronos-history-diff-app",
   "productName": "ChronosHistoryDiff",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A diff application compatible with Chronos History VS Code extension, built with a GitForge-like feel.",
   "author": "Ilídio Martins <ilidio.martins@gmail.com>",
   "homepage": "",
@@ -11,7 +11,7 @@
     "dev": "concurrently \"next dev --webpack --experimental-https\" \"NODE_TLS_REJECT_UNAUTHORIZED=0 wait-on https://localhost:3000 && electron .\"",
     "build": "next build --webpack",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint .",
     "electron": "electron .",
     "dist": "npm run build && electron-builder",
     "test": "vitest",
@@ -37,6 +37,7 @@
     ],
     "files": [
       "main.js",
+      "main-utils.js",
       "preload.js",
       "public/**/*",
       "out/**/*",
@@ -116,7 +117,6 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^5.1.2",
-    "ansi-to-react": "^6.1.6",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -124,11 +124,11 @@
     "electron": "^39.2.7",
     "electron-builder": "^26.4.0",
     "eslint": "^9",
-    "eslint-config-next": "16.1.1",
+    "eslint-config-next": "16.5.3",
     "jsdom": "^27.4.0",
     "lucide-react": "^0.562.0",
     "monaco-editor": "^0.55.1",
-    "next": "16.1.1",
+    "next": "16.5.3",
     "prismjs": "^1.30.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
@@ -140,5 +140,8 @@
     "wait-on": "^9.0.3",
     "xterm": "^5.3.0",
     "xterm-addon-fit": "^0.8.0"
+  },
+  "overrides": {
+    "eslint-plugin-react-hooks": "7.0.1"
   }
 }

@@ -7,6 +7,8 @@ import { Label } from '@/components/ui/label';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Loader2, Calendar, Sparkles, Copy, Check } from 'lucide-react';
 import { getCommitsForDate, generateDailyBrief, getConfig } from '@/lib/electron';
+import { errorMessage } from '@/lib/types';
+import { DEFAULT_AI_MODEL } from '@/lib/utils';
 
 interface DailyBriefDialogProps {
     open: boolean;
@@ -54,7 +56,7 @@ export default function DailyBriefDialog({ open, onOpenChange, repoPath }: Daily
             const gitEndpoint = lines.find((l: string) => l.startsWith('ai.endpoint='))?.split('=')[1];
 
             const apiKey = gitApiKey || localStorage.getItem('ai_api_key') || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '';
-            const model = gitModel || localStorage.getItem('ai_model') || process.env.NEXT_PUBLIC_GEMINI_MODEL || 'gemini-1.5-flash';
+            const model = gitModel || localStorage.getItem('ai_model') || process.env.NEXT_PUBLIC_GEMINI_MODEL || DEFAULT_AI_MODEL;
             const endpoint = gitEndpoint || localStorage.getItem('ai_endpoint') || '';
 
             if (!apiKey) {
@@ -65,8 +67,8 @@ export default function DailyBriefDialog({ open, onOpenChange, repoPath }: Daily
 
             const summary = await generateDailyBrief(commits, apiKey, endpoint, model, language);
             setBrief(summary);
-        } catch (e: any) {
-            setError(e.message || 'Failed to generate briefing');
+        } catch (e) {
+            setError(errorMessage(e) || 'Failed to generate briefing');
         } finally {
             setLoading(false);
         }

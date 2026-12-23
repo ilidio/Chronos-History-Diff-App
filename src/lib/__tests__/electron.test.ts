@@ -2,16 +2,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as electron from '../electron';
 
 describe('electron lib wrappers', () => {
-  const ipcRenderer = (window as any).require('electron').ipcRenderer;
+  const ipcRenderer = (window as unknown as { require(module: string): { ipcRenderer: Record<'invoke', ReturnType<typeof vi.fn>> } }).require('electron').ipcRenderer;
 
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it('getLog invokes git:log and parses output', async () => {
-    // getLog expects each commit header line to start with the COMMIT| prefix
+    // getLog expects each commit header line to start with the COMMIT marker
     // (so it can be interleaved with `-p` patch output).
-    ipcRenderer.invoke.mockResolvedValue('COMMIT|SHA1|Author1|2023-01-01|Msg1\nCOMMIT|SHA2|Author2|2023-01-02|Msg2');
+    ipcRenderer.invoke.mockResolvedValue('COMMIT\x1fSHA1\x1fAuthor1\x1f2023-01-01\x1fMsg1 | with pipe\nCOMMIT\x1fSHA2\x1fAuthor2\x1f2023-01-02\x1fMsg2');
 
     const log = await electron.getLog('/path', 10, 'file.txt');
 
@@ -21,7 +21,7 @@ describe('electron lib wrappers', () => {
       id: 'SHA1',
       author: 'Author1',
       date: '2023-01-01',
-      message: 'Msg1'
+      message: 'Msg1 | with pipe'
     });
     expect(log[1]).toMatchObject({ id: 'SHA2', message: 'Msg2' });
   });
@@ -47,5 +47,21 @@ describe('electron lib wrappers', () => {
     expect(branches).toHaveLength(2);
     expect(branches[0]).toEqual({ name: 'master', commitId: 'SHA1', isCurrentRepositoryHead: true, isRemote: false });
     expect(branches[1]).toEqual({ name: 'origin/main', commitId: 'SHA2', isCurrentRepositoryHead: false, isRemote: true });
+  });
+
+  it('AI wrappers add the saved settings and replace built-in defaults', async () => {
+    ipcRenderer.invoke.mockResolvedValue('ok');
+    localStorage.clear();
+    await electron.summarizeDiff('a', 'b', 'key', 'gemini-1.5-flash', '', 'English');
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('ai:summarizeDiff',
+      expect.objectContaining({ provider: 'gemini', model: 'gemini-3-flash-preview', language: 'English', endpoint: '' }));
+
+    localStorage.setItem('ai_provider', 'openai');
+    localStorage.setItem('ai_language', 'Portuguese');
+    localStorage.setItem('ai_endpoint', 'https://ai.example/v1');
+    await electron.resolveConflict('b', 'o', 't', 'key', 'gemini-3-flash-preview', 'English');
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('ai:resolveConflict',
+      expect.objectContaining({ provider: 'openai', model: 'gpt-4o-mini', language: 'Portuguese', endpoint: 'https://ai.example/v1' }));
+    localStorage.clear();
   });
 });

@@ -34,7 +34,7 @@ describe('AI Daily Briefing', () => {
       clear: vi.fn(() => { for (const key in mockLocalStorage) delete mockLocalStorage[key] }),
       length: Object.keys(mockLocalStorage).length,
       key: vi.fn((index) => Object.keys(mockLocalStorage)[index] || null),
-    } as any;
+    } as unknown as Storage;
   });
 
   it('opens DailyBriefDialog when the briefing button is clicked', () => {

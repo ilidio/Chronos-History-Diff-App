@@ -2,13 +2,18 @@
 
 import React, { useMemo, useRef } from 'react';
 import { Gitgraph, Orientation, TemplateName } from '@gitgraph/react';
-import ChronosLogo from './ChronosLogo';
+import type { Commit, Snapshot } from '@/lib/types';
+
+// The part of the @gitgraph/react builder used here.
+interface GraphBuilder {
+    branch(name: string): { commit(options: object): unknown };
+}
 
 interface HistoryGraphProps {
-    gitHistory: any[];
-    localHistory: any[];
-    onCommitClick: (commit: any) => void;
-    onSnapshotClick: (snapshot: any) => void;
+    gitHistory: Commit[];
+    localHistory: Snapshot[];
+    onCommitClick: (commit: Commit) => void;
+    onSnapshotClick: (snapshot: Snapshot) => void;
     selectedId: string | null;
     theme?: 'light' | 'dark';
 }
@@ -45,7 +50,7 @@ export default function InteractiveHistoryGraph({
         
         // Deduplicate by type and id strictly
         const seen = new Set<string>();
-        const uniqueEvents = [];
+        const uniqueEvents: typeof events = [];
         for (const e of events) {
             if (!e.id) continue;
             const key = `${e.type}-${e.id}`;
@@ -63,6 +68,7 @@ export default function InteractiveHistoryGraph({
     }, [gitHistory, localHistory]);
 
     // Generate a unique ID for this specific render call
+    // eslint-disable-next-line react-hooks/purity, react-hooks/exhaustive-deps -- a new id per graph or selection keeps commit hashes unique
     const renderInstanceId = useMemo(() => Math.random().toString(36).substring(7), [graphKey, selectedId]);
     
     // Track if we've already built the graph for this specific component mount/render
@@ -83,7 +89,7 @@ export default function InteractiveHistoryGraph({
                 template: TemplateName.Metro,
                 author: 'Author <email@address.com>'
             }}>
-                {(gitgraph: any) => {
+                {(gitgraph: GraphBuilder) => {
                     // Build the graph only once per "renderInstanceId"
                     if (initializedRef.current === renderInstanceId) return;
                     initializedRef.current = renderInstanceId;

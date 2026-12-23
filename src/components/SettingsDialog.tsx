@@ -5,8 +5,8 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { getConfig, setConfig } from '@/lib/electron';
-import { Save, Loader2, User, Wrench, Sparkles, Monitor } from 'lucide-react';
+import { getConfig, setConfig, getExcludes, setExcludes } from '@/lib/electron';
+import { Save, Loader2, User, Wrench, Sparkles, Monitor, History } from 'lucide-react';
 
 interface SettingsDialogProps {
     open: boolean;
@@ -27,6 +27,12 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
     const [aiApiKey, setAiApiKey] = useState('');
     const [aiModel, setAiModel] = useState('gemini-3-flash-preview');
     const [aiContext, setAiContext] = useState('');
+    const [aiEndpoint, setAiEndpoint] = useState('');
+    const [aiLanguage, setAiLanguage] = useState('English');
+
+    const [githubToken, setGithubToken] = useState('');
+    const [excludesText, setExcludesText] = useState('');
+    const [excludesLoaded, setExcludesLoaded] = useState(false);
 
     // Display / Editor
     const [fontSize, setFontSize] = useState(13);
@@ -34,35 +40,48 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
     const [ignoreWhitespace, setIgnoreWhitespace] = useState(true);
 
     const loadSettings = async () => {
-        if (!repoPath || !open) return;
+        if (!open) return;
         setLoading(true);
+        setExcludesLoaded(false);
+
+        // App wide settings must load even when no project is open
+        setAiProvider(localStorage.getItem('ai_provider') || 'gemini');
+        setAiApiKey(localStorage.getItem('ai_api_key') || '');
+        setAiModel(localStorage.getItem('ai_model') || 'gemini-3-flash-preview');
+        setAiContext(localStorage.getItem('ai_context') || '');
+        setAiEndpoint(localStorage.getItem('ai_endpoint') || '');
+        setAiLanguage(localStorage.getItem('ai_language') || 'English');
+        setFontSize(parseInt(localStorage.getItem('editor_font_size') || '13'));
+        setTabSize(parseInt(localStorage.getItem('editor_tab_size') || '4'));
+        setIgnoreWhitespace(localStorage.getItem('diff_ignore_whitespace') !== 'false');
+
         try {
-            const config = await getConfig(repoPath);
+            const excludes = await getExcludes();
+            setExcludesText((excludes || []).join('\n'));
+            setExcludesLoaded(true);
+        } catch (e) {
+            console.error(e);
+        }
+
+        try {
+            const config = repoPath ? await getConfig(repoPath) : '';
             const lines = config.split('\n');
             let name = '';
             let email = '';
             let tool = '';
+            let token = '';
 
             for (const line of lines) {
                 if (line.startsWith('user.name=')) name = line.substring(10);
                 if (line.startsWith('user.email=')) email = line.substring(11);
                 if (line.startsWith('diff.tool=')) tool = line.substring(10);
+                if (line.startsWith('github.token=')) token = line.substring(13);
             }
             setUserName(name);
             setUserEmail(email);
             setDiffTool(tool);
 
-            // Load AI settings from localStorage
-            setAiProvider(localStorage.getItem('ai_provider') || 'gemini');
-            setAiApiKey(localStorage.getItem('ai_api_key') || '');
-            setAiModel(localStorage.getItem('ai_model') || 'gemini-3-flash-preview');
-            setAiContext(localStorage.getItem('ai_context') || '');
-
-            // Load Display settings
-            setFontSize(parseInt(localStorage.getItem('editor_font_size') || '13'));
-            setTabSize(parseInt(localStorage.getItem('editor_tab_size') || '4'));
-            setIgnoreWhitespace(localStorage.getItem('diff_ignore_whitespace') !== 'false');
-
+            setGithubToken(token);
         } catch (e) {
             console.error(e);
         } finally {
@@ -72,6 +91,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
 
     useEffect(() => {
         loadSettings();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reloads only when the dialog opens or the project changes
     }, [open, repoPath]);
 
     const handleSaveUser = async () => {
@@ -79,7 +99,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
             await setConfig(repoPath, 'user.name', userName);
             await setConfig(repoPath, 'user.email', userEmail);
             alert('User identity saved to Git config!');
-        } catch (e) {
+        } catch {
             alert('Failed to save identity');
         }
     };
@@ -89,7 +109,27 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
         localStorage.setItem('ai_api_key', aiApiKey);
         localStorage.setItem('ai_model', aiModel);
         localStorage.setItem('ai_context', aiContext);
+        localStorage.setItem('ai_endpoint', aiEndpoint.trim());
+        localStorage.setItem('ai_language', aiLanguage);
         alert('AI settings saved!');
+    };
+
+    const handleSaveToken = async () => {
+        try {
+            await setConfig(repoPath, 'github.token', githubToken.trim());
+            alert('GitHub token saved to this repository\'s Git config.');
+        } catch {
+            alert('Failed to save token');
+        }
+    };
+
+    const handleSaveExcludes = async () => {
+        try {
+            await setExcludes(excludesText.split('\n').map(l => l.trim()).filter(Boolean));
+            alert('History excludes saved!');
+        } catch {
+            alert('Failed to save excludes');
+        }
     };
 
     const handleSaveDisplay = () => {
@@ -105,7 +145,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
         try {
             await setConfig(repoPath, 'diff.tool', tool);
             alert(`External diff tool set to ${tool}`);
-        } catch (e) {
+        } catch {
             alert('Failed to save tool config');
         }
     };
@@ -125,18 +165,19 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
                     <div className="flex-1 flex items-center justify-center py-20"><Loader2 className="animate-spin h-8 w-8 text-primary" /></div>
                 ) : (
                     <Tabs defaultValue="ai" className="w-full flex-1 flex flex-col">
-                        <TabsList className="grid w-full grid-cols-4 mb-6">
+                        <TabsList className="grid w-full grid-cols-5 mb-6">
                             <TabsTrigger value="ai"><Sparkles className="w-4 h-4 mr-2" /> AI Assistant</TabsTrigger>
                             <TabsTrigger value="user"><User className="w-4 h-4 mr-2" /> Identity</TabsTrigger>
                             <TabsTrigger value="display"><Monitor className="w-4 h-4 mr-2" /> Display</TabsTrigger>
                             <TabsTrigger value="tools"><Wrench className="w-4 h-4 mr-2" /> Diff Tools</TabsTrigger>
+                            <TabsTrigger value="history"><History className="w-4 h-4 mr-2" /> History</TabsTrigger>
                         </TabsList>
 
                         <div className="flex-1">
                             <TabsContent value="ai" className="space-y-4 animate-in fade-in duration-300">
                                 <div className="flex justify-between items-center bg-muted/30 p-3 rounded-lg border">
                                     <div>
-                                        <h3 className="font-bold text-sm">Gemini AI Configuration</h3>
+                                        <h3 className="font-bold text-sm">AI Configuration</h3>
                                         <p className="text-[10px] text-muted-foreground">Powers code reviews and daily work briefings.</p>
                                     </div>
                                     {process.env.NEXT_PUBLIC_GEMINI_API_KEY && (
@@ -177,6 +218,29 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
                                             placeholder="gemini-3-flash-preview" 
                                         />
                                     </div>
+                                    <div className="grid grid-cols-4 items-center gap-4">
+                                        <Label htmlFor="ai-endpoint" className="text-sm font-medium">Custom Endpoint</Label>
+                                        <Input
+                                            id="ai-endpoint"
+                                            value={aiEndpoint}
+                                            onChange={e => setAiEndpoint(e.target.value)}
+                                            className="col-span-3 h-10 font-mono text-xs"
+                                            placeholder="Leave empty for the provider's default"
+                                        />
+                                    </div>
+                                    <div className="grid grid-cols-4 items-center gap-4">
+                                        <Label htmlFor="ai-language" className="text-sm font-medium">Language</Label>
+                                        <select
+                                            id="ai-language"
+                                            className="col-span-3 flex h-10 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring dark:text-foreground"
+                                            value={aiLanguage}
+                                            onChange={e => setAiLanguage(e.target.value)}
+                                        >
+                                            {['English', 'Portuguese (Portugal)', 'Portuguese (Brazil)', 'Spanish', 'French', 'German', 'Italian'].map(l => (
+                                                <option key={l} value={l} className="bg-background text-foreground">{l}</option>
+                                            ))}
+                                        </select>
+                                    </div>
                                     <div className="grid grid-cols-4 gap-4">
                                         <Label className="text-sm font-medium pt-2">Custom Context</Label>
                                         <Textarea 
@@ -209,6 +273,14 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
                                 </div>
                                 <div className="flex justify-end pt-4 border-t">
                                     <Button onClick={handleSaveUser} className="gap-2"><Save className="w-4 h-4" /> Save Identity</Button>
+                                </div>
+                                <div className="space-y-2 px-1 pt-2">
+                                    <Label htmlFor="github-token" className="text-sm font-medium">GitHub Token</Label>
+                                    <div className="flex gap-2">
+                                        <Input id="github-token" type="password" value={githubToken} onChange={e => setGithubToken(e.target.value)} disabled={!repoPath} />
+                                        <Button variant="outline" onClick={handleSaveToken} disabled={!repoPath}>Save Token</Button>
+                                    </div>
+                                    <p className="text-[10px] text-muted-foreground">Used by the Pull Requests and Issues sidebars. Stored in plain text in this repository&apos;s Git config.</p>
                                 </div>
                             </TabsContent>
 
@@ -278,6 +350,17 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
                                         <option value="meld" className="bg-background text-foreground">Meld</option>
                                         <option value="bc3" className="bg-background text-foreground">Beyond Compare 3</option>
                                     </select>
+                                </div>
+                            </TabsContent>
+
+                            <TabsContent value="history" className="space-y-4 animate-in fade-in duration-300">
+                                <div className="bg-muted/30 p-3 rounded-lg border">
+                                    <h3 className="font-bold text-sm">History Excludes</h3>
+                                    <p className="text-[10px] text-muted-foreground">One glob pattern per line, e.g. **/node_modules/** or *.log</p>
+                                </div>
+                                <Textarea aria-label="Exclude patterns" value={excludesText} onChange={e => setExcludesText(e.target.value)} className="h-40 font-mono text-xs" />
+                                <div className="flex justify-end pt-4 border-t">
+                                    <Button onClick={handleSaveExcludes} disabled={!excludesLoaded} className="gap-2"><Save className="w-4 h-4" /> Save Excludes</Button>
                                 </div>
                             </TabsContent>
                         </div>

@@ -1,14 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Separator } from '@/components/ui/separator';
 import { Search, FileText, ArrowRightLeft, Loader2, X, GitBranch, MousePointer2, Sparkles, Save, FileEdit, Maximize2, Minimize2 } from 'lucide-react';
 import { compareFiles, lsFiles, getBranches, readChronosHistoryIndex, getFileHistory, getLog, writeFile } from '@/lib/electron';
 import DiffView from './DiffView';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from 'cmdk';
-import { getLanguageFromPath, sliceLines } from '@/lib/utils';
+import { getLanguageFromPath, sliceLines, sliceBounds, spliceLines, resolveInRepo } from '@/lib/utils';
 import ChronosLogo from './ChronosLogo';
+import { errorMessage, type BranchInfo, type DiffResult, type LogCommit, type Snapshot } from '@/lib/types';
 
 interface CompareFilesDialogProps {
     open: boolean;
@@ -30,15 +30,15 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
     const [modeB, setModeB] = useState<CompareMode>('working');
 
     const [loading, setLoading] = useState(false);
-    const [diffData, setDiffData] = useState<any>(null);
-    const [fullContentB, setFullContentB] = useState<string | null>(null);
+    const [diffData, setDiffData] = useState<(DiffResult & { save: { path: string, full: string, slice: { start: number, end: number } | null } | null }) | null>(null);
+    const compareRequestRef = useRef(0);
     const [editableContent, setEditableContent] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
     const [files, setFiles] = useState<string[]>([]);
-    const [branches, setBranches] = useState<any[]>([]);
-    const [gitHistory, setGitHistory] = useState<any[]>([]);
-    const [repoHistory, setRepoHistory] = useState<any[]>([]);
-    const [historySnapshots, setHistorySnapshots] = useState<any[]>([]);
+    const [branches, setBranches] = useState<BranchInfo[]>([]);
+    const [gitHistory, setGitHistory] = useState<LogCommit[]>([]);
+    const [repoHistory, setRepoHistory] = useState<LogCommit[]>([]);
+    const [historySnapshots, setHistorySnapshots] = useState<Snapshot[]>([]);
     const [gitTab, setGitTab] = useState<'branches' | 'file' | 'repo'>('branches');
     const [filterByFile, setFilterByFile] = useState(false);
     
@@ -78,6 +78,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
             setIsHeaderVisible(true);
             setFilterByFile(false);
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reloads only when the dialog or its inputs change
     }, [open, initialFileA, initialRange, repoPath]);
 
     const loadFiles = async () => {
@@ -98,7 +99,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
             // when the other side is 'working'
             const isComparingWithWorking = (type === 'refA' && modeB === 'working') || (type === 'refB' && modeA === 'working');
             if (isComparingWithWorking) {
-                setBranches(b.filter((branch: any) => !branch.isCurrentRepositoryHead));
+                setBranches(b.filter((branch) => !branch.isCurrentRepositoryHead));
             } else {
                 setBranches(b);
             }
@@ -109,11 +110,11 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
         try {
             const index = await readChronosHistoryIndex(repoPath);
             const normalized = filePath.replace(/\\/g, '/').toLowerCase();
-            const filtered = index.snapshots.filter((s: any) => {
+            const filtered = index.snapshots.filter((s) => {
                 const sPath = s.filePath.replace(/\\/g, '/').toLowerCase();
                 return sPath === normalized || filePath.endsWith(sPath);
             });
-            setHistorySnapshots(filtered.sort((a: any, b: any) => b.timestamp - a.timestamp));
+            setHistorySnapshots(filtered.sort((a, b) => b.timestamp - a.timestamp));
         } catch (e) { console.error(e); }
     };
 
@@ -149,11 +150,20 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
         } catch (e) { console.error(e); }
     };
 
+    const confirmDiscard = () =>
+        !diffData || editableContent === diffData.modified || window.confirm('Discard your unsaved changes?');
+
+    const handleClose = () => {
+        if (confirmDiscard()) onOpenChange(false);
+    };
+
     const handleCompare = async () => {
         if (!pathA || !pathB || !repoPath) {
             window.alert(`Required:\n- Source: ${pathA || 'Missing'}\n- Target: ${pathB || 'Missing'}\n- Project: ${repoPath || 'Missing'}`);
             return;
         }
+        if (!confirmDiscard()) return;
+        const request = ++compareRequestRef.current;
         setLoading(true);
         setDiffData(null);
         setEditableContent(null);
@@ -169,41 +179,40 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
             if (modeB === 'history' && !finalPathB.startsWith('.history/')) finalPathB = `.history/${finalPathB}`;
 
             let data = await compareFiles(repoPath, finalPathA, finalRefA || null, finalPathB, finalRefB || null);
-            setFullContentB(data.modified);
+            if (request !== compareRequestRef.current) return;
+
+            // Everything Save needs is fixed now: the controls can change afterwards.
+            const save = modeB === 'working' && !finalPathB.startsWith('.history/')
+                ? { path: resolveInRepo(repoPath, finalPathB), full: data.modified as string, slice: null as { start: number, end: number } | null }
+                : null;
 
             if (data && limitToSelection && selectionRange) {
+                if (save) save.slice = sliceBounds(data.modified, selectionRange.startLine, selectionRange.endLine, 10);
                 data = {
                     ...data,
                     original: sliceLines(data.original, selectionRange.startLine, selectionRange.endLine, 10),
                     modified: sliceLines(data.modified, selectionRange.startLine, selectionRange.endLine, 10)
                 };
             }
-            setDiffData(data);
+            setDiffData({ ...data, save });
             setEditableContent(data?.modified || '');
-        } catch (e: any) {
-            alert("Comparison Failed: " + e.message);
+        } catch (e) {
+            alert("Comparison Failed: " + errorMessage(e));
         } finally { setLoading(false); }
     };
 
     const handleSave = async () => {
-        if (!pathB || editableContent === null || fullContentB === null) return;
+        const save = diffData?.save;
+        if (!save || editableContent === null) return;
         setIsSaving(true);
         try {
-            let contentToWrite = editableContent;
-            if (limitToSelection && selectionRange) {
-                const lines = fullContentB.split('\n');
-                const context = 10;
-                const startIdx = Math.max(0, selectionRange.startLine - 1 - context);
-                const endIdx = Math.min(lines.length, selectionRange.endLine + context);
-                const head = lines.slice(0, startIdx).join('\n');
-                const tail = lines.slice(endIdx).join('\n');
-                contentToWrite = (head ? head + '\n' : '') + editableContent + (tail ? '\n' + tail : '');
-            }
-            const fullPath = pathB.includes('/') || pathB.includes('\\') ? pathB : `${repoPath}/${pathB}`;
-            await writeFile(fullPath, contentToWrite);
+            const { path, full, slice } = save;
+            const contentToWrite = slice ? spliceLines(full, slice.start, slice.end, editableContent) : editableContent;
+            await writeFile(path, contentToWrite);
+            const nextSlice = slice && { start: slice.start, end: slice.start + editableContent.split('\n').length };
+            setDiffData({ ...diffData, modified: editableContent, save: { path, full: contentToWrite, slice: nextSlice } });
             alert("Saved!");
-            handleCompare();
-        } catch (e: any) { alert("Failed: " + e.message); } finally { setIsSaving(false); }
+        } catch (e) { alert("Failed: " + errorMessage(e)); } finally { setIsSaving(false); }
     };
 
     const handleSelect = (value: string) => {
@@ -252,7 +261,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
                             <Button variant="outline" size="sm" className="h-10 gap-2 text-xs font-bold uppercase border-primary/20 text-primary hover:bg-primary/5" onClick={() => setIsHeaderVisible(false)}>
                                 <Maximize2 className="h-4 w-4" /> Expand Editor
                             </Button>
-                            <Button variant="ghost" size="icon" className="h-10 w-10 hover:bg-destructive/10 hover:text-destructive transition-colors" onClick={() => onOpenChange(false)}>
+                            <Button variant="ghost" size="icon" className="h-10 w-10 hover:bg-destructive/10 hover:text-destructive transition-colors" onClick={handleClose}>
                                 <X className="h-6 w-6" />
                             </Button>
                         </div>
@@ -331,11 +340,11 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
                         </div>
                     </div>
                     <div className="flex items-center gap-3">
-                        {diffData && modeB === 'working' && editableContent !== diffData.modified && (
+                        {diffData?.save && editableContent !== diffData.modified && (
                             <Button variant="default" size="sm" className="h-9 px-6 bg-green-600 hover:bg-green-700 text-white font-bold gap-2 shadow-lg animate-in zoom-in" onClick={handleSave} disabled={isSaving}><Save className={`h-4 w-4 ${isSaving ? 'animate-pulse' : ''}`} />{isSaving ? 'Saving...' : 'Save Changes'}</Button>
                         )}
                         <Button variant="outline" size="sm" className="h-9 gap-2 text-xs font-bold uppercase border-primary/20 text-primary hover:bg-primary/5" onClick={() => setIsHeaderVisible(true)}><Minimize2 className="h-4 w-4" /> Restore Controls</Button>
-                        <Button variant="ghost" size="icon" className="h-9 w-9 hover:bg-destructive/10 hover:text-destructive transition-colors" onClick={() => onOpenChange(false)}><X className="h-5 w-5" /></Button>
+                        <Button variant="ghost" size="icon" className="h-9 w-9 hover:bg-destructive/10 hover:text-destructive transition-colors" onClick={handleClose}><X className="h-5 w-5" /></Button>
                     </div>
                 </div>
             )}
@@ -405,11 +414,11 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
                                     {editableContent !== diffData.modified && <span className="bg-orange-500 text-white px-1.5 py-0.5 rounded-sm ml-2 animate-pulse">MODIFIED</span>}
                                 </div>
                             </div>
-                            <div className="text-[10px] font-black text-muted-foreground/40 uppercase">{modeB === 'working' ? 'EDITABLE' : 'READ-ONLY'}</div>
+                            <div className="text-[10px] font-black text-muted-foreground/40 uppercase">{diffData.save ? 'EDITABLE' : 'READ-ONLY'}</div>
                         </div>
                         {/* THE DIFF VIEW: This must fill every available pixel */}
                         <div className="flex-1 min-h-0 relative">
-                            <DiffView original={diffData.original} modified={editableContent || ''} renderSideBySide={true} language={getLanguageFromPath(pathB)} readOnly={modeB !== 'working'} onChange={(val) => setEditableContent(val || '')} />
+                            <DiffView original={diffData.original} modified={editableContent || ''} renderSideBySide={true} language={getLanguageFromPath(pathB)} readOnly={!diffData.save} onChange={(val) => setEditableContent(val || '')} />
                         </div>
                     </div>
                 ) : (
@@ -427,13 +436,13 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
             {/* Footer section (Collapsible) */}
             {isHeaderVisible && (
                 <div className="px-8 py-4 border-t bg-muted/5 flex-shrink-0 flex flex-row justify-end gap-3 shadow-[0_-1px_10px_rgba(0,0,0,0.05)]">
-                    {diffData && modeB === 'working' && editableContent !== diffData.modified && (
+                    {diffData?.save && editableContent !== diffData.modified && (
                         <Button variant="default" className="h-10 px-8 bg-green-600 hover:bg-green-700 text-white font-bold gap-2 mr-auto shadow-lg" onClick={handleSave} disabled={isSaving}>
                             <Save className={`h-4 w-4 ${isSaving ? 'animate-pulse' : ''}`} />
                             {isSaving ? 'Saving...' : 'Save to Disk'}
                         </Button>
                     )}
-                    <Button variant="outline" className="h-10 px-6 font-semibold shadow-sm" onClick={() => onOpenChange(false)}>Cancel</Button>
+                    <Button variant="outline" className="h-10 px-6 font-semibold shadow-sm" onClick={handleClose}>Cancel</Button>
                     <Button className="h-10 px-10 shadow-xl font-black bg-primary text-primary-foreground rounded-md active:scale-95 transition-transform" onClick={handleCompare} disabled={loading}>
                         {loading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Analyzing...</> : "Run Comparison"}
                     </Button>

@@ -5,7 +5,7 @@ import React from 'react';
 
 // Mock Gitgraph
 vi.mock('@gitgraph/react', () => ({
-  Gitgraph: ({ children }: { children: (gitgraph: any) => React.ReactNode }) => {
+  Gitgraph: ({ children }: { children: (gitgraph: unknown) => React.ReactNode }) => {
     const gitgraph = {
       branch: vi.fn().mockReturnValue({
         commit: vi.fn(),

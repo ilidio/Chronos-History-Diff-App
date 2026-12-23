@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { 
@@ -80,7 +80,7 @@ export default function HelpDialog({ open, onOpenChange }: HelpDialogProps) {
                                                 <History className="h-4 w-4" /> Open Project
                                             </div>
                                             <p className="text-xs text-muted-foreground leading-relaxed">
-                                                Click the "Open Project" button in the sidebar or from the initial welcome screen to select a local repository folder. Chronos will automatically load your file explorer and history.
+                                                Click the &quot;Open Project&quot; button in the sidebar or from the initial welcome screen to select a local repository folder. Chronos will automatically load your file explorer and history.
                                             </p>
                                         </div>
                                     </section>
@@ -172,7 +172,7 @@ export default function HelpDialog({ open, onOpenChange }: HelpDialogProps) {
                                                     <Hash className="h-4 w-4 text-primary" /> Indexed Search
                                                 </div>
                                                 <p className="text-xs text-muted-foreground leading-relaxed">
-                                                    Near-instant keyword search across your <strong>current working files</strong> and <strong>local Chronos history</strong> snapshots. Use the "Rebuild" button to refresh the search index when your project changes significantly.
+                                                    Near-instant keyword search across your <strong>current working files</strong> and <strong>local Chronos history</strong> snapshots. Use the &quot;Rebuild&quot; button to refresh the search index when your project changes significantly.
                                                 </p>
                                             </div>
                                             <div className="p-5 rounded-xl bg-muted/20 border border-muted-foreground/10">
@@ -180,7 +180,7 @@ export default function HelpDialog({ open, onOpenChange }: HelpDialogProps) {
                                                     <Sparkles className="h-4 w-4 text-primary" /> Semantic Search
                                                 </div>
                                                 <p className="text-xs text-muted-foreground leading-relaxed">
-                                                    AI-powered intent search. Instead of exact matches, describe what you're looking for (e.g., "fix for login bug") to find relevant historical versions.
+                                                    AI-powered intent search. Instead of exact matches, describe what you&apos;re looking for (e.g., &quot;fix for login bug&quot;) to find relevant historical versions.
                                                 </p>
                                             </div>
                                         </div>

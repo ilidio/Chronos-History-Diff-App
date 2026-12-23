@@ -4,15 +4,12 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Separator } from '@/components/ui/separator';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Moon, Sun, FolderOpen, FileText, Search, RefreshCw, GitBranch, ArrowLeft, X, Maximize2, Minimize2, ExternalLink, Save, Settings as SettingsIcon, Pin, PinOff, ArrowRightLeft, Sparkles } from 'lucide-react';
+import { Moon, Sun, FolderOpen, FileText, Search, RefreshCw, GitBranch, X, ExternalLink, Save, Settings as SettingsIcon, Pin, PinOff, ArrowRightLeft, Sparkles } from 'lucide-react';
 import { 
   openDirectoryDialog, 
   readAllFiles, 
   onMenuOpenFolder, 
   onMenuOpenFile,
-  removeMenuOpenFolderListener,
   readChronosHistoryIndex,
   compareFiles,
   writeFile,
@@ -22,8 +19,11 @@ import {
   getConflictVersions,
   getRepoStatus,
   addToRecentFile,
+  checkoutPullRequest,
+  getFileDataUrl,
 } from '@/lib/electron';
-import { getLanguageFromPath } from '@/lib/utils';
+import { getLanguageFromPath, resolveInRepo } from '@/lib/utils';
+import { errorMessage, type Commit, type ElectronWindow, type SearchResult, type Snapshot } from '@/lib/types';
 import ExplorerTree, { FileEntry } from '@/components/ExplorerTree';
 import ChronosHistoryList from '@/components/ChronosHistoryList';
 import InteractiveHistoryGraph from '@/components/InteractiveHistoryGraph';
@@ -37,9 +37,15 @@ import ChronosLogo from '@/components/ChronosLogo';
 import AboutDialog from '@/components/AboutDialog';
 import MilestoneDialog from '@/components/MilestoneDialog';
 import MergeEditor from '@/components/MergeEditor';
+import SidebarPRSection from '@/components/SidebarPRSection';
+import SidebarIssuesSection from '@/components/SidebarIssuesSection';
+import CloneDialog from '@/components/CloneDialog';
+import MilestoneListDialog, { Milestone } from '@/components/MilestoneListDialog';
+import ImageDiff, { isImagePath } from '@/components/ImageDiff';
+import TimeMachineSlider from '@/components/TimeMachineSlider';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
-import { Flag, ShieldAlert, Info, HelpCircle } from 'lucide-react';
+import { Flag, Info, HelpCircle } from 'lucide-react';
 
 const BlackHoleIcon = ({ className }: { className?: string }) => (
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" className={className}>
@@ -49,29 +55,13 @@ const BlackHoleIcon = ({ className }: { className?: string }) => (
   </svg>
 );
 
-interface Snapshot {
-    id: string;
-    timestamp: number;
-    filePath: string; 
-    eventType: 'save' | 'rename' | 'delete' | 'label' | 'manual' | 'selection';
-    storagePath?: string; 
-    label?: string;
-    description?: string;
-    linesAdded?: number;
-    linesDeleted?: number;
-    pinned?: boolean;
-    relevantRange?: { start: number; end: number; };
-}
-
-interface HistoryIndex {
-    snapshots: Snapshot[];
-}
-
 interface DiffData {
   patch: string;
   original: string;
   modified: string;
   isImage?: boolean;
+  savePath: string | null; // Working file shown on the right side; null when it is historical
+  revision: number;
 }
 
 export default function Home() {
@@ -86,12 +76,12 @@ export default function Home() {
   // Data
   const [allFiles, setAllFiles] = useState<FileEntry[]>([]);
   const [chronosHistory, setChronosHistory] = useState<Snapshot[]>([]);
-  const [gitHistory, setGitHistory] = useState<any[]>([]);
+  const [gitHistory, setGitHistory] = useState<Commit[]>([]);
   
   // Selection
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [selectedSnapshot, setSelectedSnapshot] = useState<Snapshot | null>(null);
-  const [selectedCommit, setSelectedCommit] = useState<any | null>(null);
+  const [selectedCommit, setSelectedCommit] = useState<Commit | null>(null);
   
   // View State
   const [diffData, setDiffData] = useState<DiffData | null>(null);
@@ -110,13 +100,46 @@ export default function Home() {
   const [compareSelectionOpen, setCompareSelectionOpen] = useState(false);
   const [briefOpen, setBriefOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [milestoneListOpen, setMilestoneListOpen] = useState(false);
   const [appVersion, setAppVersion] = useState('N/A');
   const [historyMode, setHistoryMode] = useState<'local' | 'git' | 'graph'>('local');
   const [pinnedVersion, setPinnedVersion] = useState<{ type: 'local' | 'git', id: string, label: string, ref: string } | null>(null);
   const [selectedRange, setSelectedRange] = useState<{ startLine: number, endLine: number, searchText?: string } | null>(null);
   const [isFilteringBySelection, setIsFilteringBySelection] = useState(false);
-  const [selectionGitHistory, setSelectionGitHistory] = useState<any[]>([]);
+  const [selectionGitHistory, setSelectionGitHistory] = useState<Commit[]>([]);
   const [selectionLocalHistory, setSelectionLocalHistory] = useState<Snapshot[]>([]);
+
+  // Each new request makes the previous ones stale, so late answers are ignored.
+  const diffRequestRef = useRef(0);
+  const historyRequestRef = useRef(0);
+
+  const showDiff = (result: Omit<DiffData, 'savePath' | 'revision'>, savePath: string | null) => {
+    setDiffData({ ...result, savePath, revision: diffRequestRef.current });
+    setModifiedContent(null);
+  };
+
+  // Read through a ref: menu listeners keep the handlers of the first render.
+  const dirtyRef = useRef(false);
+  dirtyRef.current = !!diffData?.savePath && modifiedContent !== null && modifiedContent !== diffData.modified;
+
+  const confirmDiscard = () => {
+    if (!dirtyRef.current) return true;
+    if (!window.confirm('You have unsaved changes. Discard them?')) return false;
+    dirtyRef.current = false;
+    setModifiedContent(null);
+    return true;
+  };
+
+  // Images are compared as pictures, everything else as text.
+  const loadDiff = async (repo: string, targetFile: string, pathA: string, refA: string | null, pathB: string, refB: string | null) => {
+    if (!isImagePath(targetFile)) return compareFiles(repo, pathA, refA, pathB, refB);
+    const [original, modified] = await Promise.all([
+      getFileDataUrl(repo, pathA, refA),
+      getFileDataUrl(repo, pathB, refB),
+    ]);
+    return { patch: '', original: original || '', modified: modified || '', isImage: true };
+  };
 
   // Initial Load & Listeners
   useEffect(() => {
@@ -130,23 +153,28 @@ export default function Home() {
       
       if (newRepoPath && newRepoPath !== repoPathRef.current) {
           // Open the project folder first, then select the file
-          handleOpenFolder(newRepoPath).then(() => {
-              onFileClick(filePath, newRepoPath);
+          handleOpenFolder(newRepoPath).then((opened) => {
+              if (opened) onFileClick(filePath, newRepoPath);
           });
       } else {
           onFileClick(filePath);
       }
     });
 
-    const ipc = (window as any).electron?.ipcRenderer;
+    const ipc = (window as unknown as ElectronWindow).electron?.ipcRenderer;
+    const menuCleanups: (() => void)[] = [];
     if (ipc) {
-      ipc.on('menu:open-settings', () => setSettingsOpen(true));
-      ipc.on('menu:open-help', () => setHelpOpen(true));
-      ipc.on('menu:open-about', () => setAboutOpen(true)); // New listener
+      const listen = (channel: string, handler: () => void) => {
+        const off = ipc.on(channel, handler);
+        menuCleanups.push(typeof off === 'function' ? off : () => ipc.removeAllListeners?.(channel));
+      };
+      listen('menu:open-settings', () => setSettingsOpen(true));
+      listen('menu:open-help', () => setHelpOpen(true));
+      listen('menu:open-about', () => setAboutOpen(true));
 
       // Fetch app version
-      ipc.invoke('app:getVersion').then((version: string) => {
-        setAppVersion(version);
+      ipc.invoke('app:getVersion').then((version) => {
+        setAppVersion(version as string);
       }).catch(console.error);
     }
 
@@ -165,8 +193,10 @@ export default function Home() {
     return () => {
       cleanupFolder();
       cleanupFile();
+      menuCleanups.forEach(off => off());
       window.removeEventListener('keydown', handleKeyDown);
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- listeners are set up once; the handlers read current values through refs
   }, []);
 
   useEffect(() => {
@@ -176,7 +206,10 @@ export default function Home() {
 
   // Load Folder Logic
   const handleOpenFolder = async (path: string) => {
+    if (!confirmDiscard()) return false;
     console.log("Opening folder:", path);
+    diffRequestRef.current++;
+    historyRequestRef.current++;
     setLoading(true);
     setRepoPath(path);
     repoPathRef.current = path; // Update ref immediately
@@ -186,6 +219,7 @@ export default function Home() {
     setSelectedFile(null);
     setSelectedSnapshot(null);
     setDiffData(null);
+    setModifiedContent(null);
 
     try {
       // Parallel fetch
@@ -201,7 +235,7 @@ export default function Home() {
       // Map git status (conflicts) and snapshot counts to files
       const statusMap = new Map();
       if (repoStatus && repoStatus.files) {
-          repoStatus.files.forEach((f: any) => {
+          repoStatus.files.forEach((f) => {
               statusMap.set(f.path.replace(/\\/g, '/'), f.status);
           });
       }
@@ -214,10 +248,9 @@ export default function Home() {
       });
 
       const filesWithMetadata = files.map((f: FileEntry) => {
-          const normRepo = path.replace(/\\/g, '/').toLowerCase();
           const normFile = f.path.replace(/\\/g, '/').toLowerCase();
           
-          let relPath = f.path.replace(/\\/g, '/').substring(path.replace(/\\/g, '/').length).replace(/^\//, '');
+          const relPath = f.path.replace(/\\/g, '/').substring(path.replace(/\\/g, '/').length).replace(/^\//, '');
           const status = statusMap.get(relPath);
           
           // Try to match snapshots by relative path or full path
@@ -232,7 +265,7 @@ export default function Home() {
       });
 
       // Add to recent paths via IPC
-      const ipc = (window as any).electron?.ipcRenderer;
+      const ipc = (window as unknown as ElectronWindow).electron?.ipcRenderer;
       if (ipc) {
         ipc.invoke('app:addToRecent', path);
       }
@@ -241,17 +274,18 @@ export default function Home() {
       setAllFiles(filesWithMetadata.sort((a: FileEntry, b: FileEntry) => a.path.localeCompare(b.path)));
       setChronosHistory(historyIndex.snapshots.sort((a: Snapshot, b: Snapshot) => b.timestamp - a.timestamp));
       
-    } catch (err: any) {
+    } catch (err) {
       console.error("Error in handleOpenFolder:", err);
-      setError(err.message);
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
+    return true;
   };
 
   const handleBrowse = async () => {
     console.log("Browsing for folder...");
-    const ipc = (window as any).electron?.ipcRenderer || (window as any).require?.('electron')?.ipcRenderer;
+    const ipc = (window as unknown as ElectronWindow).electron?.ipcRenderer || (window as unknown as ElectronWindow).require?.('electron')?.ipcRenderer;
     if (!ipc) {
         alert("IPC not found. Please ensure you are running the application via Electron, not a standard browser.");
         return;
@@ -263,9 +297,9 @@ export default function Home() {
       if (!result.canceled && result.filePaths.length > 0) {
         await handleOpenFolder(result.filePaths[0]);
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error("Error in handleBrowse:", err);
-      setError(err.message);
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -316,6 +350,10 @@ export default function Home() {
 
   // Handle File Click
   const onFileClick = async (path: string, repoPathOverride?: string) => {
+    if (!confirmDiscard()) return false;
+    diffRequestRef.current++;
+    const request = ++historyRequestRef.current;
+    setLoading(false);
     setSelectedFile(path);
     setSelectedSnapshot(null);
     setSelectedCommit(null);
@@ -350,14 +388,17 @@ export default function Home() {
             }
             console.log(`[onFileClick] Loading history for: ${relativePath} in repo: ${activeRepoPath}`);
             const commits = await getFileHistory(activeRepoPath, relativePath);
-            setGitHistory(commits);
+            if (request === historyRequestRef.current) setGitHistory(commits);
         } catch (e) {
             console.error("Failed to load git history:", e);
         }
     }
+    return true;
   };
 
   const onSnapshotClick = async (snapshot: Snapshot, filePathOverride?: string) => {
+    if (!confirmDiscard()) return;
+    const request = ++diffRequestRef.current;
     setSelectedSnapshot(snapshot);
     setSelectedCommit(null);
     
@@ -372,7 +413,6 @@ export default function Home() {
     if (!repoPath || !targetFile) return;
 
     setLoading(true);
-    setModifiedContent(null);
     try {
        const normSelected = targetFile.replace(/\\/g, '/').toLowerCase();
        const normRepo = repoPath.replace(/\\/g, '/').toLowerCase();
@@ -385,7 +425,7 @@ export default function Home() {
            }
        }
 
-       let storageRef = snapshot.storagePath || snapshot.id;
+       const storageRef = snapshot.storagePath || snapshot.id;
        let snapshotRef = storageRef;
        const isAbsolute = storageRef.startsWith('/') || storageRef.includes(':');
        if (!isAbsolute) {
@@ -394,32 +434,33 @@ export default function Home() {
        
        if (pinnedVersion) {
            console.log(`Comparing Pin: ${pinnedVersion.ref} VS Snapshot: ${snapshotRef}`);
-           const result = await compareFiles(
-               repoPath,
+           const result = await loadDiff(
+               repoPath, targetFile,
                pinnedVersion.type === 'git' ? relativePath : pinnedVersion.ref, 
                pinnedVersion.type === 'git' ? pinnedVersion.ref : null,
                snapshotRef, null
            );
-           setDiffData(result);
+           if (request === diffRequestRef.current) showDiff(result, null);
        } else {
            console.log(`Comparing Snapshot: ${snapshotRef} VS Working: ${relativePath}`);
-           const result = await compareFiles(
-               repoPath,
+           const result = await loadDiff(
+               repoPath, targetFile,
                snapshotRef, null,
                relativePath, null
            );
-           setDiffData(result);
-           setModifiedContent(result.modified);
+           if (request === diffRequestRef.current) showDiff(result, resolveInRepo(repoPath, targetFile));
        }
-    } catch (e: any) {
+    } catch (e) {
         console.error("Diff Error:", e);
-        setError("Failed to load diff: " + e.message);
+        if (request === diffRequestRef.current) setError("Failed to load diff: " + errorMessage(e));
     } finally {
-        setLoading(false);
+        if (request === diffRequestRef.current) setLoading(false);
     }
   };
 
-  const onCommitClick = async (commit: any, filePathOverride?: string) => {
+  const onCommitClick = async (commit: Commit, filePathOverride?: string) => {
+    if (!confirmDiscard()) return;
+    const request = ++diffRequestRef.current;
     setSelectedCommit(commit);
     setSelectedSnapshot(null);
     
@@ -432,7 +473,6 @@ export default function Home() {
     if (!repoPath || !targetFile) return;
 
     setLoading(true);
-    setModifiedContent(null);
     try {
        // Normalize paths for reliable stripping on Windows (handling casing and slashes)
        const normSelected = targetFile.replace(/\\/g, '/').toLowerCase();
@@ -451,46 +491,64 @@ export default function Home() {
 
        if (pinnedVersion) {
            console.log(`Comparing Pin: ${pinnedVersion.ref} VS Git Commit: ${commit.id} at path ${useNewPath}`);
-           const result = await compareFiles(
-               repoPath,
+           const result = await loadDiff(
+               repoPath, targetFile,
                pinnedVersion.type === 'git' ? relativePath : pinnedVersion.ref, 
                pinnedVersion.type === 'git' ? pinnedVersion.ref : null,
                useNewPath, commit.id
            );
-           setDiffData(result);
+           if (request === diffRequestRef.current) showDiff(result, null);
        } else {
            // Default: Compare commit with its parent (Commit N vs Commit N-1)
            console.log(`Comparing Git Commit: ${commit.id} (at ${useNewPath}) VS its Parent (at ${useOldPath})`);
-           const result = await compareFiles(
-               repoPath,
+           const result = await loadDiff(
+               repoPath, targetFile,
                useOldPath, `${commit.id}~1`,
                useNewPath, commit.id
            );
-           setDiffData(result);
+           if (request === diffRequestRef.current) showDiff(result, null);
        }
-    } catch (e: any) {
+    } catch (e) {
         console.error("Git Diff Error:", e);
-        setError("Failed to load git diff: " + e.message);
+        if (request === diffRequestRef.current) setError("Failed to load git diff: " + errorMessage(e));
     } finally {
-        setLoading(false);
+        if (request === diffRequestRef.current) setLoading(false);
+    }
+  };
+
+  const onCompareWithWorking = async (commit: Commit) => {
+    if (!selectedFile || !repoPath || !confirmDiscard()) return;
+    const request = ++diffRequestRef.current;
+    setSelectedCommit(commit);
+    setSelectedSnapshot(null);
+    setLoading(true);
+    try {
+        const normSelected = selectedFile.replace(/\\/g, '/').toLowerCase();
+        const normRepo = repoPath.replace(/\\/g, '/').toLowerCase();
+        let relativePath = selectedFile.replace(/\\/g, '/');
+        if (normSelected.startsWith(normRepo)) {
+            relativePath = relativePath.substring(normRepo.length).replace(/^\//, '');
+        }
+        const result = await loadDiff(repoPath, selectedFile, relativePath, commit.id, relativePath, null);
+        if (request === diffRequestRef.current) showDiff(result, resolveInRepo(repoPath, selectedFile));
+    } catch (e) {
+        if (request === diffRequestRef.current) setError(errorMessage(e));
+    } finally {
+        if (request === diffRequestRef.current) setLoading(false);
     }
   };
 
   const handleSave = async () => {
-    if (!selectedFile || modifiedContent === null) return;
-    
+    const target = diffData?.savePath;
+    if (!target || modifiedContent === null) return;
+
     setIsSaving(true);
     try {
-        await writeFile(selectedFile, modifiedContent);
-        // Refresh diff data to confirm save
-        if (selectedSnapshot) {
-            await onSnapshotClick(selectedSnapshot);
-        } else if (selectedCommit) {
-            await onCommitClick(selectedCommit);
-        }
-    } catch (e: any) {
+        await writeFile(target, modifiedContent);
+        setDiffData(current => current?.savePath === target ? { ...current, modified: modifiedContent } : current);
+    } catch (e) {
         console.error("Save Error:", e);
-        setError("Failed to save file: " + e.message);
+        setError("Failed to save file: " + errorMessage(e));
     } finally {
         setIsSaving(false);
     }
@@ -513,7 +571,7 @@ export default function Home() {
     }
   };
 
-  const handlePinCommit = (commit: any) => {
+  const handlePinCommit = (commit: Commit) => {
     if (pinnedVersion?.id === commit.id) {
         setPinnedVersion(null);
     } else {
@@ -532,8 +590,9 @@ export default function Home() {
           const versions = await getConflictVersions(repoPath, filePath);
           setMergeData({ ...versions, path: filePath });
           setMergeOpen(true);
-      } catch (e: any) {
-          setError("Failed to load conflict versions: " + e.message);
+      } catch (e) {
+          // The error banner lives in the history overlay, which may be closed here.
+          alert("Failed to load conflict versions: " + errorMessage(e));
       } finally {
           setLoading(false);
       }
@@ -548,14 +607,14 @@ export default function Home() {
           setMergeData(null);
           // Refresh file list and status
           handleOpenFolder(repoPath);
-      } catch (e: any) {
-          setError("Failed to save resolution: " + e.message);
+      } catch (e) {
+          setError("Failed to save resolution: " + errorMessage(e));
       } finally {
           setLoading(false);
       }
   };
 
-  const handleSelectionHistory = async (rangeOverride?: any) => {
+  const handleSelectionHistory = async (rangeOverride?: { startLine: number, endLine: number, searchText?: string }) => {
     const targetRange = rangeOverride || selectedRange;
     if (!targetRange || !selectedFile || !repoPath) return;
     
@@ -601,11 +660,27 @@ export default function Home() {
             setSelectionLocalHistory(filteredLocal);
         }
 
-    } catch (e: any) {
+    } catch (e) {
         console.error("Selection History Error:", e);
-        setError("Failed to load history for selection: " + e.message);
+        setError("Failed to load history for selection: " + errorMessage(e));
     } finally {
         setLoading(false);
+    }
+  };
+
+  const onMilestoneFileOpen = async (milestone: Milestone, file: Milestone['files'][number]) => {
+    const absolute = resolveInRepo(repoPath, file.originalPath);
+    if (!(await onFileClick(absolute))) return;
+    const request = ++diffRequestRef.current;
+    setLoading(true);
+    try {
+        const copy = `.history/milestones/${milestone.id}/${file.milestonePath.replace(/\\/g, '/')}`;
+        const result = await loadDiff(repoPath, absolute, copy, null, file.originalPath, null);
+        if (request === diffRequestRef.current) showDiff(result, result.isImage ? null : absolute);
+    } catch (e) {
+        if (request === diffRequestRef.current) setError("Failed to open milestone file: " + errorMessage(e));
+    } finally {
+        if (request === diffRequestRef.current) setLoading(false);
     }
   };
 
@@ -613,6 +688,20 @@ export default function Home() {
     setIsFilteringBySelection(false);
     setSelectionGitHistory([]);
     setSelectionLocalHistory([]);
+  };
+
+  const currentVersionId = selectedSnapshot?.id || selectedCommit?.id;
+  const currentVersion = combinedHistory.find(h => h.id === currentVersionId);
+  const sliderProps = {
+      currentIndex: combinedHistory.findIndex(h => h.id === currentVersionId),
+      max: combinedHistory.length - 1,
+      onChange: (index: number) => {
+          const version = combinedHistory[index];
+          if (version.type === 'git') onCommitClick(version.data);
+          else onSnapshotClick(version.data as Snapshot);
+      },
+      label: currentVersion?.label,
+      timestamp: currentVersion?.timestamp
   };
 
   return (
@@ -663,6 +752,12 @@ export default function Home() {
                             <Button variant="ghost" className="justify-start h-9 px-3 text-sm font-normal" onClick={() => setSettingsOpen(true)}>
                                 <SettingsIcon className="h-4 w-4 mr-2" /> Settings
                             </Button>
+                            <Button variant="ghost" className="justify-start h-9 px-3 text-sm font-normal" disabled={!repoPath} onClick={() => setMilestoneListOpen(true)}>
+                                <Flag className="h-4 w-4 mr-2" /> Milestones
+                            </Button>
+                            <Button variant="ghost" className="justify-start h-9 px-3 text-sm font-normal" onClick={() => setCloneOpen(true)}>
+                                <GitBranch className="h-4 w-4 mr-2" /> Clone Repository
+                            </Button>
                             <Button variant="ghost" className="justify-start h-9 px-3 text-sm font-normal" onClick={() => setHelpOpen(true)}>
                                 <HelpCircle className="h-4 w-4 mr-2" /> Help
                             </Button>
@@ -677,9 +772,14 @@ export default function Home() {
 
         <div className="p-3 border-b space-y-2">
             {!repoPath ? (
-                <Button className="w-full" onClick={handleBrowse}>
-                    <FolderOpen className="h-4 w-4 mr-2" /> Open Project
-                </Button>
+                <div className="space-y-2">
+                    <Button className="w-full" onClick={handleBrowse}>
+                        <FolderOpen className="h-4 w-4 mr-2" /> Open Project
+                    </Button>
+                    <Button variant="outline" className="w-full" onClick={() => setCloneOpen(true)}>
+                        <GitBranch className="h-4 w-4 mr-2" /> Clone Repository
+                    </Button>
+                </div>
             ) : (
                 <div className="flex items-center gap-2">
                     <Button variant="outline" size="sm" className="flex-1 justify-start truncate" onClick={handleBrowse} title={repoPath}>
@@ -733,6 +833,24 @@ export default function Home() {
                         );
                     }}
                 />
+                {repoPath && (
+                    <div className="mt-4">
+                        <SidebarPRSection
+                            key={`pr-${repoPath}`}
+                            repoPath={repoPath}
+                            onCheckout={async (number) => {
+                                if (!window.confirm(`Check out pull request #${number} into branch pr-${number}?`)) return;
+                                try {
+                                    await checkoutPullRequest(repoPath, number);
+                                    await handleOpenFolder(repoPath);
+                                } catch (e) {
+                                    alert('Checkout failed: ' + errorMessage(e));
+                                }
+                            }}
+                        />
+                        <SidebarIssuesSection key={`issues-${repoPath}`} repoPath={repoPath} />
+                    </div>
+                )}
             </div>
         </ScrollArea>
       </div>
@@ -818,7 +936,7 @@ export default function Home() {
                           </div>
                       )}
                       
-                      {modifiedContent !== null && diffData && modifiedContent !== diffData.modified && (
+                      {diffData?.savePath && modifiedContent !== null && modifiedContent !== diffData.modified && (
                           <Button 
                             variant="default" 
                             size="sm" 
@@ -970,26 +1088,9 @@ export default function Home() {
 
                                                   <button 
                                                       className="absolute right-8 top-2 p-1 rounded hover:bg-primary/20 text-muted-foreground hover:text-primary opacity-0 group-hover:opacity-100 transition-opacity"
-                                                      onClick={async (e) => {
+                                                      onClick={(e) => {
                                                           e.stopPropagation();
-                                                          setSelectedCommit(commit);
-                                                          setSelectedSnapshot(null);
-                                                          setLoading(true);
-                                                          try {
-                                                              const normSelected = selectedFile.replace(/\\/g, '/').toLowerCase();
-                                                              const normRepo = repoPath.replace(/\\/g, '/').toLowerCase();
-                                                              
-                                                              let relativePath = selectedFile.replace(/\\/g, '/');
-                                                              if (normSelected.startsWith(normRepo)) {
-                                                                  relativePath = relativePath.substring(normRepo.length);
-                                                                  if (relativePath.startsWith('/')) {
-                                                                      relativePath = relativePath.substring(1);
-                                                                  }
-                                                              }
-                                                              const result = await compareFiles(repoPath, relativePath, commit.id, relativePath, null);
-                                                              setDiffData(result);
-                                                              setModifiedContent(result.modified);
-                                                          } catch (e: any) { setError(e.message); } finally { setLoading(false); }
+                                                          onCompareWithWorking(commit);
                                                       }}
                                                       title="Compare this version with Working Copy"
                                                   >
@@ -1025,7 +1126,7 @@ export default function Home() {
                   </div>
 
                   {/* Right: The Diff View */}
-                  <div className="flex-1 bg-muted/10 relative flex flex-col">
+                  <div className="flex-1 min-w-0 bg-muted/10 relative flex flex-col">
                       {pinnedVersion && (
                           <div className="bg-orange-500/10 border-b border-orange-500/20 px-4 py-2 flex items-center justify-between animate-in slide-in-from-top duration-300">
                               <div className="flex items-center gap-2 text-xs font-medium text-orange-600 dark:text-orange-400">
@@ -1069,37 +1170,36 @@ export default function Home() {
                           </div>
                       ) : (
                           <div className="h-full p-4 flex flex-col">
-                              <DiffView 
-                                  id={selectedSnapshot?.id || selectedCommit?.id}
-                                  original={diffData.original}
-                                  modified={diffData.modified}
-                                  repoPath={repoPath}
-                                  filePath={selectedFile}
-                                  snapshots={chronosHistory}
-                                  language={getLanguageFromPath(selectedFile)}
-                                  theme={theme === 'dark' ? 'vs-dark' : 'vs-light'}
-                                  onChange={(val) => setModifiedContent(val || '')}
-                                  onSelectionChange={(range: any) => {
-                                      setSelectedRange(range);
-                                      if (range?.triggerSearch) {
-                                          handleSelectionHistory(range);
-                                      }
-                                      if (range?.triggerCompare) {
-                                          setCompareSelectionOpen(true);
-                                      }
-                                  }}
-                                  sliderProps={{
-                                      currentIndex: combinedHistory.findIndex(h => h.id === (selectedSnapshot?.id || selectedCommit?.id)),
-                                      max: combinedHistory.length - 1,
-                                      onChange: (index) => {
-                                          const version = combinedHistory[index];
-                                          if (version.type === 'git') onCommitClick(version.data);
-                                          else onSnapshotClick(version.data);
-                                      },
-                                      label: combinedHistory.find(h => h.id === (selectedSnapshot?.id || selectedCommit?.id))?.label,
-                                      timestamp: combinedHistory.find(h => h.id === (selectedSnapshot?.id || selectedCommit?.id))?.timestamp
-                                  }}
-                              />
+                              {diffData.isImage ? (
+                                  <>
+                                      <ImageDiff original={diffData.original} modified={diffData.modified} />
+                                      <TimeMachineSlider {...sliderProps} />
+                                  </>
+                              ) : (
+                                  <DiffView 
+                                      id={selectedSnapshot?.id || selectedCommit?.id}
+                                      original={diffData.original}
+                                      modified={diffData.modified}
+                                      readOnly={!diffData.savePath}
+                                      revision={diffData.revision}
+                                      repoPath={repoPath}
+                                      filePath={selectedFile}
+                                      snapshots={fileHistory}
+                                      language={getLanguageFromPath(selectedFile)}
+                                      theme={theme === 'dark' ? 'vs-dark' : 'vs-light'}
+                                      onChange={(val) => setModifiedContent(val || '')}
+                                      onSelectionChange={(range) => {
+                                          setSelectedRange(range);
+                                          if (range?.triggerSearch) {
+                                              handleSelectionHistory(range);
+                                          }
+                                          if (range?.triggerCompare) {
+                                              setCompareSelectionOpen(true);
+                                          }
+                                      }}
+                                      sliderProps={sliderProps}
+                                  />
+                              )}
                           </div>
                       )}
                   </div>
@@ -1143,7 +1243,9 @@ export default function Home() {
         open={grepOpen}
         onOpenChange={setGrepOpen}
         repoPath={repoPath}
-        onCommitSelect={async (item) => {
+        onCommitSelect={async (result: SearchResult) => {
+          // Snapshot and commit results carry the fields of their history entry.
+          const item = result as SearchResult & Snapshot & Commit;
           let targetFile = selectedFile || '';
           if (item.type === 'snapshot' && item.filePath) {
               targetFile = item.filePath;
@@ -1152,7 +1254,7 @@ export default function Home() {
           }
 
           if (targetFile && targetFile !== selectedFile) {
-              await onFileClick(targetFile);
+              if (!(await onFileClick(targetFile))) return;
           }
 
           if (item.type === 'snapshot') {
@@ -1171,6 +1273,19 @@ export default function Home() {
         open={aboutOpen}
         onOpenChange={setAboutOpen}
         appVersion={appVersion}
+      />
+
+      <CloneDialog
+        open={cloneOpen}
+        onOpenChange={setCloneOpen}
+        onCloned={handleOpenFolder}
+      />
+
+      <MilestoneListDialog
+        open={milestoneListOpen}
+        onOpenChange={setMilestoneListOpen}
+        repoPath={repoPath}
+        onOpenFile={onMilestoneFileOpen}
       />
 
       <MilestoneDialog 

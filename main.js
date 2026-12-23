@@ -3,7 +3,15 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const glob = require('glob');
-const minimatch = require('minimatch');
+const crypto = require('crypto');
+const {
+    getConflictVersions, extractMergeResult, isTrustedDevCertificate,
+    checkoutPullRequest, limitForSummary, EDITABLE_GIT_KEYS,
+    PRETTY_COMMIT, parseCommitLog, toPipeLines,
+    isInside, realPath, isWritablePath, isPathExcluded,
+    buildSearchIndex, serializeIndex, deserializeIndex, queryIndex,
+    requestAi, extractText, imageMimeType,
+} = require('./main-utils');
 
 // Fix for PATH in packaged apps on macOS/Linux
 if (process.platform !== 'win32') {
@@ -13,7 +21,11 @@ if (process.platform !== 'win32') {
     process.env.PATH = newPath;
 }
 
-app.commandLine.appendSwitch('ignore-certificate-errors');
+app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
+    const trusted = isTrustedDevCertificate(url, app.isPackaged);
+    if (trusted) event.preventDefault();
+    callback(trusted);
+});
 
 let loadURL;
 
@@ -30,13 +42,45 @@ app.setName('ChronosHistoryDiff');
 
 let mainWindow = null;
 
+// Folders and files the renderer may write to. Only user choices made in the main
+// process (dialogs, the menu) add to them: a path sent by the renderer never does.
+const trustedRoots = new Set();
+const trustedFiles = new Set();
+let currentProject = null;
+
+async function trustProject(folder) {
+    if (!folder) return;
+    trustedRoots.add(folder);
+    const settings = await readAppSettings();
+    settings.trustedRoots = [...new Set([...(settings.trustedRoots || []), folder])];
+    await writeAppSettings(settings);
+}
+
+function openExternalUrl(url) {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+}
+
+app.on('web-contents-created', (_event, contents) => {
+    contents.setWindowOpenHandler(({ url }) => {
+        openExternalUrl(url);
+        return { action: 'deny' };
+    });
+    contents.on('will-navigate', (event, url) => {
+        const appOrigin = app.isPackaged ? 'app://-' : 'https://localhost:3000';
+        if (url === appOrigin || url.startsWith(`${appOrigin}/`)) return;
+        event.preventDefault();
+        openExternalUrl(url);
+    });
+});
+
 function createMenu(recentPaths = [], recentFiles = []) {
     const isMac = process.platform === 'darwin';
     
     const recentPathsSubmenu = recentPaths.length > 0 
         ? recentPaths.map(p => ({
             label: p,
-            click: () => {
+            click: async () => {
+                await trustProject(p);
                 mainWindow?.webContents.send('menu:open-folder', p);
             }
         }))
@@ -50,7 +94,8 @@ function createMenu(recentPaths = [], recentFiles = []) {
                 label: path.basename(filePath),
                 sublabel: filePath,
                 toolTip: `${filePath}\nProject: ${repoPath || 'None'}`,
-                click: () => {
+                click: async () => {
+                    await trustProject(repoPath);
                     mainWindow?.webContents.send('menu:open-file', { filePath, repoPath });
                 }
             };
@@ -90,6 +135,7 @@ function createMenu(recentPaths = [], recentFiles = []) {
                         });
                         if (!canceled && filePaths.length > 0) {
                             console.log("Sending menu:open-folder event with path:", filePaths[0]);
+                            await trustProject(filePaths[0]);
                             mainWindow?.webContents.send('menu:open-folder', filePaths[0]);
                             addToRecentPaths(filePaths[0]);
                         }
@@ -288,8 +334,9 @@ async function createWindow() {
     height: 800,
     icon: path.join(__dirname, 'public', 'chronos_logo.png'),
     webPreferences: {
-      nodeIntegration: true,
+      nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
       preload: path.join(__dirname, 'preload.js')
     },
     titleBarStyle: isMac ? 'hiddenInset' : undefined,
@@ -323,7 +370,7 @@ async function getChronosSetting(repoPath, settingName, defaultValue) {
             if (json[`chronos.${settingName}`] !== undefined) {
                 return json[`chronos.${settingName}`];
             }
-        } catch (e) {}
+        } catch {}
     }
 
     // 2. Check global settings
@@ -339,7 +386,7 @@ async function getChronosSetting(repoPath, settingName, defaultValue) {
             if (json[`chronos.${settingName}`] !== undefined) {
                 return json[`chronos.${settingName}`];
             }
-        } catch (e) {}
+        } catch {}
     }
 
     return defaultValue;
@@ -467,7 +514,7 @@ async function findChronosHistoryDir(repoPath) {
                                 }
                             }
                         }
-                    } catch (e) {}
+                    } catch {}
                 }
             }
         } catch (e) {
@@ -484,6 +531,12 @@ async function findChronosHistoryDir(repoPath) {
 app.whenReady().then(async () => {
   const settings = await readAppSettings();
   createMenu(settings.recentPaths || []);
+  // Projects opened before this list existed are taken from the recent folders, once.
+  (settings.trustedRoots || settings.recentPaths || []).forEach(folder => trustedRoots.add(folder));
+  if (!settings.trustedRoots) {
+      settings.trustedRoots = [...trustedRoots];
+      await writeAppSettings(settings).catch(() => {});
+  }
 
   ipcMain.handle('app:addToRecent', async (_, path) => {
     await addToRecentPaths(path);
@@ -497,70 +550,70 @@ app.whenReady().then(async () => {
     return app.getVersion();
   });
   ipcMain.handle('git:clone', async (_, { url, destination }) => {
-      return new Promise((resolve, reject) => {
-          const child = spawn('git', ['clone', url, destination]);
-          child.on('close', (code) => {
-              if (code === 0) resolve();
-              else reject(new Error(`Git clone failed with code ${code}`));
+      if (!url || !destination || !path.isAbsolute(destination)) {
+          throw new Error('A repository URL and an absolute destination folder are required');
+      }
+      await new Promise((resolve, reject) => {
+          const child = spawn('git', ['-c', 'protocol.ext.allow=never', 'clone', '--', url, destination], {
+              stdio: ['ignore', 'ignore', 'pipe'],
+              env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, // fail instead of waiting for a password
+              windowsHide: true
           });
+          let stderr = '';
+          child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
+          child.on('error', reject);
+          child.on('close', code => code === 0 ? resolve() : reject(new Error(stderr.trim() || `Git clone failed with code ${code}`)));
       });
+      await trustProject(destination);
   });
 
+  // Temporary copies given to external tools. A tool may read them long after it was
+  // launched, so they are removed when the app quits.
+  const externalDiffDirs = new Set();
+  const removeDir = (dir) => {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { console.warn(e.message); }
+      externalDiffDirs.delete(dir);
+  };
+  app.on('will-quit', () => [...externalDiffDirs].forEach(removeDir));
+
   ipcMain.handle('git:externalDiff', async (_, { original, modified, tool }) => {
-      const tmpDir = app.getPath('temp');
-      const fileA = path.join(tmpDir, `chronos_ext_a_${Date.now()}.txt`);
-      const fileB = path.join(tmpDir, `chronos_ext_b_${Date.now()}.txt`);
+      const dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'chronos_ext_'));
+      externalDiffDirs.add(dir);
+      const fileA = path.join(dir, 'original.txt');
+      const fileB = path.join(dir, 'modified.txt');
+      const isWin = process.platform === 'win32';
+
+      // Fixed executable + argument array per tool, so paths are never shell syntax.
+      let cmd = 'bcomp';
+      let args = [fileA, fileB];
+      if (tool === 'vscode') { cmd = 'code'; args = ['--diff', fileA, fileB]; }
+      else if (tool === 'kdiff3' || tool === 'meld') cmd = tool;
+      else if (tool !== 'bc3' && tool !== 'bc4' && process.platform === 'darwin') {
+          cmd = 'open'; args = ['-a', 'Beyond Compare', fileA, fileB];
+      }
+      const notFound = `The external diff tool "${cmd === 'open' ? 'Beyond Compare' : cmd}" could not be started. Is it installed and on the PATH?`;
 
       try {
-          fs.writeFileSync(fileA, original);
-          fs.writeFileSync(fileB, modified);
+          fs.writeFileSync(fileA, original || '');
+          fs.writeFileSync(fileB, modified || '');
 
-          // Map each tool to a fixed executable + argument array. Using spawn without a
-          // shell means the file paths are passed as literal args (no quoting/injection),
-          // and avoids the previously-malformed Windows `start "" ...` invocation.
-          let cmd = null;
-          let args = [];
-          switch (tool) {
-              case 'vscode':
-                  cmd = 'code'; args = ['--diff', fileA, fileB];
-                  break;
-              case 'kdiff3':
-                  cmd = 'kdiff3'; args = [fileA, fileB];
-                  break;
-              case 'meld':
-                  cmd = 'meld'; args = [fileA, fileB];
-                  break;
-              case 'bc3':
-              case 'bc4':
-                  cmd = 'bcomp'; args = [fileA, fileB];
-                  break;
-              default:
-                  // Default to Beyond Compare.
-                  if (process.platform === 'darwin') { cmd = 'open'; args = ['-a', 'Beyond Compare', fileA, fileB]; }
-                  else { cmd = 'bcomp'; args = [fileA, fileB]; }
-                  break;
-          }
+          // Windows needs a shell for .cmd launchers, which would hide a missing tool.
+          if (isWin) await new Promise((resolve, reject) =>
+              execFile('where', [cmd], error => error ? reject(new Error(notFound)) : resolve()));
 
-          if (cmd) {
-              // On Windows, `code`/`bcomp` resolve to .cmd/.exe that Node requires a shell
-              // to launch; quote each arg so temp paths containing spaces survive the shell.
-              // On macOS/Linux we spawn without a shell, so args are passed literally.
-              const useShell = process.platform === 'win32';
-              const finalArgs = useShell ? args.map(a => `"${a}"`) : args;
-              const child = spawn(cmd, finalArgs, {
-                  detached: true,
-                  stdio: 'ignore',
-                  shell: useShell
-              });
-              child.on('error', (err) => console.error('External diff tool error:', err));
+          await new Promise((resolve, reject) => {
+              const child = spawn(cmd, isWin ? args.map(a => `"${a}"`) : args, { detached: true, stdio: 'ignore', shell: isWin });
+              child.on('error', () => reject(new Error(notFound)));
+              // `open` exits at once and reports a missing application in its exit code.
+              if (cmd === 'open') child.on('close', code => code === 0 ? resolve() : reject(new Error(notFound)));
+              else child.on('spawn', resolve);
               child.unref();
-          }
+          });
           return { success: true };
       } catch (e) {
-          console.error("Failed to prepare external diff:", e);
+          removeDir(dir);
           throw e;
       }
-      // Note: we don't unlink files immediately because the tool needs them
   });
 
   ipcMain.handle('git:blame', async (_, { repoPath, filePath }) => {
@@ -569,11 +622,11 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('git:fileHistory', async (_, { repoPath, filePath }) => {
       // Robust git log -p --follow to catch renames and include patches
-      return await runGit(['log', '-p', '--follow', '--pretty=format:COMMIT|%H|%an|%ad|%s', '--date=iso', '--', filePath], repoPath, { trim: false });
+      return await runGit(['log', '-p', '--follow', PRETTY_COMMIT, '--date=iso', '--', filePath], repoPath, { trim: false });
   });
 
   ipcMain.handle('git:log', async (_, { repoPath, count, filePath }) => {
-      const args = ['log', '-n', String(count || 50), '-p', '--pretty=format:COMMIT|%H|%an|%ad|%s', '--date=iso'];
+      const args = ['log', '-n', String(count || 50), '-p', PRETTY_COMMIT, '--date=iso'];
       if (filePath) {
           args.push('--follow', '--', filePath);
       }
@@ -585,7 +638,8 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('git:status', async (_, repoPath) => {
-      return await runGit(['status', '--porcelain'], repoPath);
+      // Not trimmed: the leading space of " M file" is part of the status.
+      return await runGit(['status', '--porcelain'], repoPath, { trim: false });
   });
 
   ipcMain.handle('git:branches', async (_, data) => {
@@ -599,12 +653,12 @@ app.whenReady().then(async () => {
       // Filter branches that have changes in filePath compared to HEAD
       const lines = output.split('\n').filter(l => l);
       const results = await Promise.all(lines.map(async line => {
-          const [commitId, refName, head] = line.split('|');
+          const [, refName, head] = line.split('|');
           if (head === '*') return line;
           try {
               const diff = await runGit(['log', '-n', '1', `HEAD...${refName}`, '--', filePath], repoPath);
               return diff ? line : null;
-          } catch (e) { return null; }
+          } catch { return null; }
       }));
       return results.filter(Boolean).join('\n');
   });
@@ -613,64 +667,53 @@ app.whenReady().then(async () => {
       return await runGit(['config', '--list'], repoPath);
   });
 
+  ipcMain.handle('git:checkoutPullRequest', async (_, { repoPath, number }) => {
+      return checkoutPullRequest(runGit, repoPath, number);
+  });
+
   ipcMain.handle('git:setConfig', async (_, { repoPath, key, value }) => {
+      // Other keys (core.*, alias.*) can make Git run arbitrary commands.
+      if (!EDITABLE_GIT_KEYS.has(key)) throw new Error(`This Git setting cannot be changed from the app: ${key}`);
       return await runGit(['config', key, value], repoPath);
   });
 
   ipcMain.handle('git:lsFiles', async (_, repoPath) => {
-      return await runGit(['ls-files'], repoPath);
+      const { excludes = [] } = await readAppSettings();
+      const output = await runGit(['ls-files'], repoPath);
+      return output.split('\n').filter(file => file && !isPathExcluded(file, excludes)).join('\n');
   });
 
   ipcMain.handle('git:commitsForDate', async (_, { repoPath, since, until }) => {
-      // Get detailed commits for AI analysis
-      // Format: hash|author|date|message
-      // We also want to know which files were changed
-      const output = await runGit(['log', `--since=${since}`, `--until=${until}`, '--pretty=format:%H|%an|%ad|%s', '--name-only'], repoPath);
-      
-      const commits = [];
-      const blocks = output.split('\n\n'); // Each commit is separated by a blank line when using --name-only? 
-      // Actually git log output needs careful parsing for --name-only
-      
-      const lines = output.split('\n');
-      let currentCommit = null;
-
-      for (const line of lines) {
-          if (line.includes('|')) {
-              const [hash, author, date, message] = line.split('|');
-              currentCommit = { hash, author, date, message, files: [] };
-              commits.push(currentCommit);
-          } else if (line.trim() && currentCommit) {
-              currentCommit.files.push(line.trim());
-          }
-      }
-      return commits;
+      // Commits with the files each one changed, for AI analysis
+      const output = await runGit(['log', `--since=${since}`, `--until=${until}`, PRETTY_COMMIT, '--date=iso', '--name-only'], repoPath);
+      return parseCommitLog(output).map(({ id, ...commit }) => ({ hash: id, ...commit }));
   });
 
   ipcMain.handle('chronos:createMilestone', async (_, { repoPath, name, description, files }) => {
       try {
           const historyDir = await findChronosHistoryDir(repoPath);
           if (!historyDir) throw new Error("Chronos history folder not found");
+
+          // Check every file before anything is written.
+          const root = realPath(repoPath);
+          const selected = files.map(file => {
+              const fullPath = path.resolve(repoPath, file);
+              const real = realPath(fullPath);
+              if (!isInside(root, real)) throw new Error(`File is outside the project: ${file}`);
+              return { fullPath, relPath: path.relative(root, real) };
+          });
           
           const milestonesFile = path.join(historyDir, 'milestones.json');
           const milestoneId = `milestone_${Date.now()}`;
           const milestoneDir = path.join(historyDir, 'milestones', milestoneId);
           
-          if (!fs.existsSync(path.join(historyDir, 'milestones'))) {
-              fs.mkdirSync(path.join(historyDir, 'milestones'));
-          }
-          fs.mkdirSync(milestoneDir);
+          fs.mkdirSync(milestoneDir, { recursive: true });
 
           const savedFiles = [];
-          for (const file of files) {
-              const relPath = path.isAbsolute(file) ? path.relative(repoPath, file) : file;
-              const fullPath = path.isAbsolute(file) ? file : path.join(repoPath, file);
-              
+          for (const { fullPath, relPath } of selected) {
               if (fs.existsSync(fullPath)) {
-                  // Create subdirs in milestoneDir if needed
                   const destPath = path.join(milestoneDir, relPath);
-                  const destDir = path.dirname(destPath);
-                  if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
-                  
+                  fs.mkdirSync(path.dirname(destPath), { recursive: true });
                   fs.copyFileSync(fullPath, destPath);
                   savedFiles.push({ originalPath: relPath, milestonePath: relPath });
               }
@@ -712,24 +755,10 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('git:getConflictVersions', async (_, { repoPath, filePath }) => {
-      try {
-          const normalizedPath = filePath.replace(/\\/g, '/');
-          
-          // Stage 1: Base, Stage 2: Ours, Stage 3: Theirs
-          const [base, ours, theirs] = await Promise.all([
-              runGit(['show', `:1:${normalizedPath}`], repoPath, { trim: false }).catch(() => ''),
-              runGit(['show', `:2:${normalizedPath}`], repoPath, { trim: false }).catch(() => ''),
-              runGit(['show', `:3:${normalizedPath}`], repoPath, { trim: false }).catch(() => '')
-          ]);
-
-          return { base, ours, theirs };
-      } catch (e) {
-          console.error("Failed to get conflict versions:", e);
-          throw e;
-      }
+      return getConflictVersions(runGit, repoPath, filePath);
   });
 
-  ipcMain.handle('ai:semanticSearch', async (_, { query, history, apiKey, model, context, language }) => {
+  ipcMain.handle('ai:semanticSearch', async (_, { query, history, apiKey, model, provider, endpoint, context, language }) => {
       try {
           const prompt = `You are an expert repository search assistant. 
 Find the most relevant entries from the provided history list that match the user's intent query.
@@ -748,18 +777,8 @@ Example: ["hash1", "hash2"]
 
 Output (JSON ONLY):`;
 
-          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model || 'gemini-1.5-flash'}:generateContent?key=${apiKey}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                  contents: [{ parts: [{ text: prompt }] }]
-              })
-          });
-
-          const data = await response.json();
-          if (data.error) throw new Error(data.error.message);
-          
-          const text = data.candidates[0].content.parts[0].text;
+          const data = await requestAi({ provider, endpoint, apiKey, model }, prompt);
+          const text = extractText(data);
           const jsonMatch = text.match(/\[.*\]/s);
           if (jsonMatch) {
               return JSON.parse(jsonMatch[0]);
@@ -771,7 +790,7 @@ Output (JSON ONLY):`;
       }
   });
 
-  ipcMain.handle('ai:resolveConflict', async (_, { base, ours, theirs, apiKey, model, language }) => {
+  ipcMain.handle('ai:resolveConflict', async (_, { base, ours, theirs, apiKey, model, provider, endpoint, language }) => {
       try {
           const prompt = `You are an expert senior software engineer. 
 Your task is to resolve a 3-way merge conflict.
@@ -786,34 +805,25 @@ Return ONLY the merged file content, no explanations or markdown blocks.
 Language: ${language || 'English'}
 
 BASE CONTENT:
-${base.substring(0, 5000)}
+${base}
 
 OURS CONTENT:
-${ours.substring(0, 5000)}
+${ours}
 
 THEIRS CONTENT:
-${theirs.substring(0, 5000)}
+${theirs}
 
 MERGED CONTENT:`;
 
-          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model || 'gemini-1.5-flash'}:generateContent?key=${apiKey}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                  contents: [{ parts: [{ text: prompt }] }]
-              })
-          });
-
-          const data = await response.json();
-          if (data.error) throw new Error(data.error.message);
-          return data.candidates[0].content.parts[0].text;
+          const data = await requestAi({ provider, endpoint, apiKey, model }, prompt);
+          return extractMergeResult(data, ours);
       } catch (e) {
           console.error("Gemini AI Conflict Resolution Error:", e);
           throw e;
       }
   });
 
-  ipcMain.handle('ai:summarizeDiff', async (_, { original, modified, apiKey, model, context, language }) => {
+  ipcMain.handle('ai:summarizeDiff', async (_, { original, modified, apiKey, model, provider, endpoint, context, language }) => {
       try {
           const prompt = `You are an expert senior software engineer. 
 Analyze the following code changes (original vs modified) and provide a concise, technical summary of what was changed and why it might have been changed.
@@ -822,31 +832,22 @@ ${context ? `Additional Context: ${context}` : ''}
 Response language: ${language || 'English'}.
 
 Original Code:
-${original.substring(0, 5000)}
+${limitForSummary(original)}
 
 Modified Code:
-${modified.substring(0, 5000)}
+${limitForSummary(modified)}
 
 Summary:`;
 
-          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model || 'gemini-1.5-flash'}:generateContent?key=${apiKey}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                  contents: [{ parts: [{ text: prompt }] }]
-              })
-          });
-
-          const data = await response.json();
-          if (data.error) throw new Error(data.error.message);
-          return data.candidates[0].content.parts[0].text;
+          const data = await requestAi({ provider, endpoint, apiKey, model }, prompt);
+          return extractText(data);
       } catch (e) {
           console.error("Gemini AI Diff Error:", e);
           throw e;
       }
   });
 
-  ipcMain.handle('git:dailyBrief', async (_, { commits, apiKey, model, language }) => {
+  ipcMain.handle('git:dailyBrief', async (_, { commits, apiKey, model, provider, endpoint, language }) => {
       try {
           const prompt = `You are a professional software engineering lead. 
 Analyze the following git commits from a developer's single day of work and provide a concise, high-level summary of progress.
@@ -858,17 +859,8 @@ ${commits.map(c => `- ${c.message} (${c.files.join(', ')})`).join('\n')}
 
 Summary:`;
 
-          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model || 'gemini-1.5-flash'}:generateContent?key=${apiKey}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                  contents: [{ parts: [{ text: prompt }] }]
-              })
-          });
-
-          const data = await response.json();
-          if (data.error) throw new Error(data.error.message);
-          return data.candidates[0].content.parts[0].text;
+          const data = await requestAi({ provider, endpoint, apiKey, model }, prompt);
+          return extractText(data);
       } catch (e) {
           console.error("Gemini AI Error:", e);
           throw e;
@@ -877,36 +869,25 @@ Summary:`;
 
   ipcMain.handle('git:selectionHistory', async (_, { repoPath, filePath, startLine, endLine }) => {
       // git log -L <start>,<end>:<file>
-      return await runGit(['log', '-L', `${startLine},${endLine}:${filePath}`, '--pretty=format:%H|%an|%ad|%s', '--date=iso'], repoPath);
+      const output = await runGit(['log', '-L', `${startLine},${endLine}:${filePath}`, PRETTY_COMMIT, '--date=iso'], repoPath);
+      return toPipeLines(output);
   });
 
   ipcMain.handle('git:searchHistory', async (_, { repoPath, filePath, searchText }) => {
       // git log -S "text" <file>
-      return await runGit(['log', `-S${searchText}`, '--pretty=format:%H|%an|%ad|%s', '--date=iso', '--', filePath], repoPath);
+      const output = await runGit(['log', `-S${searchText}`, PRETTY_COMMIT, '--date=iso', '--', filePath], repoPath);
+      return toPipeLines(output);
   });
 
   ipcMain.handle('git:grepHistory', async (_, { repoPath, pattern, user, since, until }) => {
       // git log -G "pattern" --name-only to see which files changed
-      const args = ['log', `-G${pattern}`, '--pretty=format:COMMIT|%H|%an|%ad|%s', '--date=iso', '--name-only'];
+      const args = ['log', `-G${pattern}`, PRETTY_COMMIT, '--date=iso', '--name-only'];
       if (user) args.push(`--author=${user}`);
       if (since) args.push(`--since=${since}`);
       if (until) args.push(`--until=${until}`);
 
       const output = await runGit(args, repoPath);
-      const results = [];
-      const lines = output.split('\n');
-      let currentCommit = null;
-
-      for (const line of lines) {
-          if (line.startsWith('COMMIT|')) {
-              const [_, id, author, date, message] = line.split('|');
-              currentCommit = { id, author, date, message, type: 'git', files: [] };
-              results.push(currentCommit);
-          } else if (line.trim() && currentCommit) {
-              currentCommit.files.push(line.trim());
-          }
-      }
-      return results;
+      return parseCommitLog(output).map(commit => ({ ...commit, type: 'git' }));
   });
 
   ipcMain.handle('git:getSearchSnippet', async (_, { repoPath, commitId, pattern, filePath }) => {
@@ -931,150 +912,41 @@ Summary:`;
   });
 
   // --- SEARCH INDEXING LOGIC ---
-  let searchIndex = null; 
+  // The index holds file contents, so it lives in userData, never in the project.
+  let searchIndex = null;
+  const indexFileFor = (repoPath) => path.join(app.getPath('userData'), 'search-index',
+      `${crypto.createHash('sha256').update(path.resolve(repoPath)).digest('hex').slice(0, 16)}.json`);
 
   ipcMain.handle('search:rebuildIndex', async (_, repoPath) => {
       console.log(`[Indexer] Rebuilding index for: ${repoPath}`);
-      const index = {
-          files: {}, // path -> content
-          snapshots: {}, // id -> content
-          terms: {} // term -> { files: [], snapshots: [] }
-      };
-
       try {
-          // 1. Index Current Files
-          const indexSettings = await readAppSettings();
-          const indexExcludes = indexSettings.excludes || [];
-          let files = await glob.glob('**/*', {
-              cwd: repoPath,
-              nodir: true,
-              ignore: ['**/.git/**', '**/.history/**', '**/node_modules/**', '**/dist/**', '**/.next/**']
-          });
-          if (indexExcludes.length > 0) {
-              files = files.filter(file => !isPathExcluded(file, indexExcludes));
-          }
-
-          for (const file of files) {
-              try {
-                  const content = fs.readFileSync(path.join(repoPath, file), 'utf8');
-                  if (content.length > 100000) continue; // Skip huge files
-                  
-                  index.files[file] = content;
-                  const words = new Set(content.toLowerCase().match(/\b\w{3,}\b/g) || []);
-                  words.forEach(word => {
-                      if (!index.terms[word]) index.terms[word] = { f: [], s: [] };
-                      index.terms[word].f.push(file);
-                  });
-              } catch (e) {}
-          }
-
-          // 2. Index Chronos History
+          const files = await listProjectFiles(repoPath);
           const historyDir = await findChronosHistoryDir(repoPath);
-          if (historyDir) {
-              const indexPath = path.join(historyDir, 'index.json');
-              if (fs.existsSync(indexPath)) {
-                  const snapshots = JSON.parse(fs.readFileSync(indexPath, 'utf8')).snapshots || [];
-                  for (const snap of snapshots) {
-                      try {
-                          const snapPath = path.join(historyDir, snap.storagePath || snap.id);
-                          if (fs.existsSync(snapPath)) {
-                              const content = fs.readFileSync(snapPath, 'utf8');
-                              index.snapshots[snap.id] = { 
-                                  ...snap, // Full original snapshot object
-                                  message: snap.label || snap.eventType,
-                                  author: 'Local User',
-                                  date: new Date(snap.timestamp).toISOString(),
-                                  content: content // Keep content for snippets
-                              };
-                              const words = new Set(content.toLowerCase().match(/\b\w{3,}\b/g) || []);
-                              words.forEach(word => {
-                                  if (!index.terms[word]) index.terms[word] = { f: [], s: [] };
-                                  index.terms[word].s.push(snap.id);
-                              });
-                          }
-                      } catch (e) {}
-                  }
-              }
-          }
+          const { snapshots } = await readHistoryIndex(repoPath, historyDir);
 
-          searchIndex = index;
-          // Optionally save to disk
-          const indexPath = path.join(historyDir || repoPath, 'search_index.json');
-          fs.writeFileSync(indexPath, JSON.stringify(index));
-          
-          return { success: true, fileCount: files.length, termCount: Object.keys(index.terms).length };
+          searchIndex = await buildSearchIndex(repoPath, files.filter(f => path.basename(f) !== 'search_index.json'), historyDir, snapshots);
+          currentProject = repoPath;
+
+          const target = indexFileFor(repoPath);
+          await fs.promises.mkdir(path.dirname(target), { recursive: true });
+          await fs.promises.writeFile(target, serializeIndex(searchIndex), { mode: 0o600 });
+
+          return { success: true, fileCount: searchIndex.files.size, termCount: searchIndex.terms.size };
       } catch (e) {
           console.error("Indexing failed:", e);
           throw e;
       }
   });
 
-  ipcMain.handle('search:indexedSearch', async (_, { query, user, since, until }) => {
-      if (!searchIndex) return { files: [], snapshots: [] };
-      
-      const words = query.toLowerCase().match(/\b\w{3,}\b/g) || [];
-      if (words.length === 0) return { files: [], snapshots: [] };
-
-      let fileMatches = new Set();
-      let snapMatches = new Set();
-
-      words.forEach((word, i) => {
-          const match = searchIndex.terms[word];
-          if (match) {
-              if (i === 0) {
-                  match.f.forEach(f => fileMatches.add(f));
-                  match.s.forEach(s => snapMatches.add(s));
-              } else {
-                  fileMatches = new Set([...fileMatches].filter(f => match.f.includes(f)));
-                  snapMatches = new Set([...snapMatches].filter(s => match.s.includes(s)));
-              }
-          } else {
-              fileMatches.clear();
-              snapMatches.clear();
+  ipcMain.handle('search:indexedSearch', async (_, filters) => {
+      if (currentProject && searchIndex?.repoPath !== currentProject) {
+          try {
+              searchIndex = deserializeIndex(await fs.promises.readFile(indexFileFor(currentProject), 'utf8'));
+          } catch {
+              searchIndex = null; // never built for this project
           }
-      });
-
-      // Filter by user and date
-      let filteredSnapshots = Array.from(snapMatches).map(id => ({ 
-          id, 
-          ...searchIndex.snapshots[id] 
-      }));
-
-      if (user) {
-          filteredSnapshots = filteredSnapshots.filter(s => s.author.toLowerCase().includes(user.toLowerCase()));
       }
-      if (since) {
-          const sinceDate = new Date(since);
-          filteredSnapshots = filteredSnapshots.filter(s => new Date(s.date) >= sinceDate);
-      }
-      if (until) {
-          const untilDate = new Date(until);
-          filteredSnapshots = filteredSnapshots.filter(s => new Date(s.date) <= untilDate);
-      }
-
-      // Helper to get snippet
-      const getSnippet = (content, query) => {
-          if (!content) return null;
-          const index = content.toLowerCase().indexOf(query.toLowerCase());
-          if (index === -1) return null;
-          const start = Math.max(0, index - 40);
-          const end = Math.min(content.length, index + query.length + 40);
-          let snippet = content.substring(start, end);
-          if (start > 0) snippet = '...' + snippet;
-          if (end < content.length) snippet = snippet + '...';
-          return snippet;
-      };
-
-      return {
-          files: Array.from(fileMatches).map(f => ({ 
-              path: f,
-              snippet: getSnippet(searchIndex.files[f], query)
-          })),
-          snapshots: filteredSnapshots.map(s => ({
-              ...s,
-              snippet: getSnippet(s.content, query)
-          }))
-      };
+      return queryIndex(searchIndex, filters);
   });
 
   ipcMain.handle('dialog:openDirectory', async () => {
@@ -1082,6 +954,7 @@ Summary:`;
       properties: ['openDirectory'],
       title: 'Select Repository Folder'
     });
+    if (!canceled && filePaths?.length) await trustProject(filePaths[0]);
     return { canceled, filePaths: filePaths || [] };
   });
 
@@ -1090,6 +963,8 @@ Summary:`;
           const child = spawn('git', ['show', `${ref}:${filePath}`], { cwd: repoPath });
           const chunks = [];
           child.stdout.on('data', c => chunks.push(c));
+          child.stderr.resume();
+          child.on('error', reject);
           child.on('close', (code) => {
               if (code === 0) {
                   const buffer = Buffer.concat(chunks);
@@ -1111,21 +986,21 @@ Summary:`;
       if (staged) {
           try {
               original = await runGit(['show', `HEAD:${filePath}`], repoPath);
-          } catch (e) {}
+          } catch {}
           try {
               modified = await runGit(['show', `:${filePath}`], repoPath);
-          } catch (e) {}
+          } catch {}
       } else {
           try {
               original = await runGit(['show', `:${filePath}`], repoPath);
-          } catch (e) {
+          } catch {
           }
           try {
-              const normalizedPath = path.normalize(filePath);
+              const normalizedPath = path.resolve(repoPath, filePath);
               if (fs.existsSync(normalizedPath)) {
                   modified = fs.readFileSync(normalizedPath, 'utf8');
               }
-          } catch (e) {}
+          } catch {}
       }
 
       return { patch, original, modified };
@@ -1215,28 +1090,42 @@ Summary:`;
           try {
               if (fs.existsSync(fileATmp)) fs.unlinkSync(fileATmp);
               if (fs.existsSync(fileBTmp)) fs.unlinkSync(fileBTmp);
-          } catch (e) {}
+          } catch {}
       }
   });
 
   ipcMain.handle('dialog:saveFile', async (_, { defaultPath, filters }) => {
       const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
           defaultPath,
-          filters: [{ name: 'Chronos Diff Files', extensions: ['cdiff'] }]
+          filters: Array.isArray(filters) && filters.length ? filters : [{ name: 'Chronos Diff Files', extensions: ['cdiff'] }]
       });
+      if (!canceled && filePath) trustedFiles.add(filePath);
       return { canceled, filePath };
   });
 
-  ipcMain.handle('fs:readFile', async (_, filePath) => {
-    try {
-      if (fs.existsSync(filePath)) {
-        return await fs.promises.readFile(filePath, 'utf8');
+  // Image preview: a data URL for the working file (ref null) or for a Git revision.
+  ipcMain.handle('git:fileDataUrl', async (_, { repoPath, filePath, ref }) => {
+      const type = imageMimeType(filePath);
+      if (!type || (ref && ref.startsWith('-'))) return null;
+      const fullPath = path.resolve(repoPath, filePath);
+      if (!isInside(path.resolve(repoPath), fullPath)) return null;
+      const relative = path.relative(repoPath, fullPath).replace(/\\/g, '/');
+      const limit = 20 * 1024 * 1024;
+      try {
+          let content;
+          if (ref) {
+              content = await new Promise((resolve, reject) => execFile('git', ['show', `${ref}:./${relative}`],
+                  { cwd: repoPath, encoding: 'buffer', maxBuffer: limit, windowsHide: true },
+                  (error, stdout) => error ? reject(error) : resolve(stdout)));
+          } else {
+              if (!isInside(realPath(repoPath), realPath(fullPath)) || (await fs.promises.stat(fullPath)).size > limit) return null;
+              content = await fs.promises.readFile(fullPath);
+          }
+          return `data:${type};base64,${content.toString('base64')}`;
+      } catch (e) {
+          console.warn(`[fileDataUrl] ${relative} (${ref || 'working'}): ${e.message}`);
+          return null;
       }
-      return null;
-    } catch (e) {
-      console.error(`Failed to read file ${filePath}:`, e);
-      throw e;
-    }
   });
 
   ipcMain.handle('fs:readChronosSnapshotContent', async (_, { repoPath, storagePath }) => {
@@ -1258,50 +1147,42 @@ Summary:`;
     }
   });
 
+  async function readHistoryIndex(repoPath, historyDir) {
+      const indexPath = historyDir && path.join(historyDir, 'index.json');
+      if (!indexPath || !fs.existsSync(indexPath)) return { snapshots: [] };
+
+      const index = JSON.parse(await fs.promises.readFile(indexPath, 'utf8'));
+      const { excludes = [] } = await readAppSettings();
+      const relative = (file) => path.isAbsolute(file) ? path.relative(repoPath, file) : file;
+      return {
+          ...index,
+          snapshots: (index.snapshots || []).filter(s => !isPathExcluded(relative(s.filePath || ''), excludes))
+      };
+  }
+
   ipcMain.handle('fs:readChronosHistoryIndex', async (_, repoPath) => {
     try {
-      const historyFolderPath = await findChronosHistoryDir(repoPath);
-      if (!historyFolderPath) return { snapshots: [] };
-
-      const indexPath = path.join(historyFolderPath, 'index.json');
-      if (!fs.existsSync(indexPath)) {
-        return { snapshots: [] };
-      }
-
-      const data = await fs.promises.readFile(indexPath, 'utf8');
-      return JSON.parse(data);
+      return await readHistoryIndex(repoPath, await findChronosHistoryDir(repoPath));
     } catch (error) {
       console.error(`Failed to read Chronos History index for ${repoPath}:`, error);
       throw new Error(`Failed to read Chronos History index: ${error.message}`);
     }
   });
 
-  ipcMain.handle('fs:readDirectory', async (_, directoryPath) => {
-    try {
-      const entries = await fs.promises.readdir(directoryPath, { withFileTypes: true });
-      return entries.map(entry => ({
-        name: entry.name,
-        isDirectory: entry.isDirectory(),
-        isFile: entry.isFile(),
-      }));
-    } catch (error) {
-      console.error(`Failed to read directory ${directoryPath}:`, error);
-      throw new Error(`Failed to read directory: ${error.message}`);
-    }
-  });
+  async function listProjectFiles(directoryPath) {
+      const { excludes = [] } = await readAppSettings();
+      const files = await glob.glob('**/*', {
+          cwd: directoryPath,
+          nodir: true,
+          ignore: ['**/.git/**', '**/.history/**', '**/node_modules/**', '**/dist/**', '**/.next/**']
+      });
+      return files.filter(file => !isPathExcluded(file, excludes));
+  }
 
   ipcMain.handle('fs:readAllFiles', async (_, directoryPath) => {
     try {
-      const settings = await readAppSettings();
-      const excludes = settings.excludes || [];
-      let files = await glob.glob('**/*', {
-        cwd: directoryPath,
-        nodir: true,
-        ignore: ['**/.git/**', '**/.history/**', '**/node_modules/**', '**/dist/**', '**/.next/**']
-      });
-      if (excludes.length > 0) {
-        files = files.filter(file => !isPathExcluded(file, excludes));
-      }
+      const files = await listProjectFiles(directoryPath);
+      currentProject = directoryPath;
       return files.map(file => ({
         name: path.basename(file),
         isDirectory: false,
@@ -1314,24 +1195,15 @@ Summary:`;
     }
   });
 
-  ipcMain.handle('fs:appendFile', async (_, { path: filePath, content }) => {
-      const normalizedPath = path.normalize(filePath);
-      return new Promise((resolve, reject) => {
-          fs.appendFile(normalizedPath, content, (err) => {
-              if (err) reject(err);
-              else resolve();
-          });
-      });
-  });
+  const assertWritable = (filePath) => {
+      if (!isWritablePath(filePath, trustedRoots, trustedFiles)) {
+          throw new Error(`Writing is only allowed inside a project opened from the app: ${filePath}`);
+      }
+  };
 
   ipcMain.handle('fs:writeFile', async (_, { path: filePath, content }) => {
-      const normalizedPath = path.normalize(filePath);
-      return new Promise((resolve, reject) => {
-          fs.writeFile(normalizedPath, content, (err) => {
-              if (err) reject(err);
-              else resolve();
-          });
-      });
+      assertWritable(filePath);
+      await fs.promises.writeFile(path.normalize(filePath), content);
   });
 
   // Chronos Excludes IPC handlers
@@ -1342,21 +1214,9 @@ Summary:`;
 
   ipcMain.handle('chronos:setExcludes', async (_, excludes) => {
       const settings = await readAppSettings();
-      settings.excludes = excludes;
+      settings.excludes = (Array.isArray(excludes) ? excludes : []).filter(e => typeof e === 'string' && e.trim());
       await writeAppSettings(settings);
   });
-
-  // Utility function to check if a path is excluded
-  function isPathExcluded(filePath, excludes) {
-      const normalizedFilePath = path.normalize(filePath).replace(/\\/g, '/'); // Normalize and ensure forward slashes for minimatch
-      for (const pattern of excludes) {
-          if (minimatch.minimatch(normalizedFilePath, pattern, { dot: true })) { // dot: true to match dotfiles
-              return true;
-          }
-      }
-      return false;
-  }
-
 
   createWindow();
 });
