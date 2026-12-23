@@ -5,7 +5,6 @@ import { AlertCircle, ExternalLink, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { getConfig } from '@/lib/electron';
 import SidebarSection from '@/components/SidebarSection';
-import { ScrollArea } from '@/components/ui/scroll-area';
 
 interface Issue {
     id: number;
@@ -88,7 +87,7 @@ export default function SidebarIssuesSection({ repoPath }: SidebarIssuesSectionP
                 </Button>
             }
         >
-            <ScrollArea className="max-h-64">
+            <div className="max-h-64 overflow-y-auto overflow-x-hidden">
                 <div className="space-y-1">
                     {error && <div className="text-xs text-destructive px-2">{error}</div>}
                     {!loaded && !error && !loading && (
@@ -119,7 +118,7 @@ export default function SidebarIssuesSection({ repoPath }: SidebarIssuesSectionP
                         </div>
                     ))}
                 </div>
-            </ScrollArea>
+            </div>
         </SidebarSection>
     );
 }
