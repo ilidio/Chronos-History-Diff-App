@@ -7,7 +7,7 @@ const eslintConfig = defineConfig([
   ...nextTs,
   // The Electron main process and preload run as CommonJS.
   {
-    files: ["main.js", "main-utils.js", "preload.js"],
+    files: ["main.js", "main-utils.js", "app-store.js", "preload.js"],
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
   // Override default ignores of eslint-config-next.

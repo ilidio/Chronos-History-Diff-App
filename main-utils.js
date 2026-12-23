@@ -291,7 +291,7 @@ function isTrustedDevCertificate(url, isPackaged) {
     }
 }
 
-const EDITABLE_GIT_KEYS = new Set(['user.name', 'user.email', 'diff.tool', 'github.token']);
+const EDITABLE_GIT_KEYS = new Set(['user.name', 'user.email', 'diff.tool']);
 
 /** Keeps very large files within a prompt, telling the model when something was left out. */
 function limitForSummary(content, max = 60000) {

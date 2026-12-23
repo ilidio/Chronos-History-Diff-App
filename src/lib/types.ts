@@ -88,7 +88,7 @@ export interface Milestone {
     name: string;
     description?: string;
     timestamp: number;
-    files: { originalPath: string; milestonePath: string }[];
+    files: { originalPath: string; milestonePath: string; storedPath: string }[];
 }
 
 export interface IpcBridge {

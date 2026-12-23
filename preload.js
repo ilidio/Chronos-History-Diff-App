@@ -9,7 +9,7 @@ const INVOKE_CHANNELS = [
     'fs:readAllFiles', 'fs:readChronosHistoryIndex', 'fs:readChronosSnapshotContent',
     'fs:writeFile',
     'git:blame', 'git:branches', 'git:clone', 'git:commitsForDate', 'git:compareFiles', 'git:config',
-    'git:checkoutPullRequest', 'git:dailyBrief', 'git:diffDetails', 'git:externalDiff', 'git:fileDataUrl', 'git:fileHistory',
+    'git:checkoutPullRequest', 'github:hasToken', 'github:issues', 'github:pulls', 'github:remote', 'github:setToken', 'git:dailyBrief', 'git:diffDetails', 'git:externalDiff', 'git:fileDataUrl', 'git:fileHistory',
     'git:getConflictVersions', 'git:getSearchSnippet', 'git:grepHistory', 'git:log', 'git:lsFiles',
     'git:searchHistory', 'git:selectionHistory', 'git:setConfig', 'git:show', 'git:showBinary', 'git:status',
     'search:indexedSearch', 'search:rebuildIndex',

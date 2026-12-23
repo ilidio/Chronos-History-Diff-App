@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { getConfig, setConfig, getExcludes, setExcludes } from '@/lib/electron';
+import { getConfig, setConfig, getExcludes, setExcludes, hasGitHubToken, setGitHubToken } from '@/lib/electron';
 import { Save, Loader2, User, Wrench, Sparkles, Monitor, History } from 'lucide-react';
 
 interface SettingsDialogProps {
@@ -31,6 +31,7 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
     const [aiLanguage, setAiLanguage] = useState('English');
 
     const [githubToken, setGithubToken] = useState('');
+    const [tokenStored, setTokenStored] = useState(false);
     const [excludesText, setExcludesText] = useState('');
     const [excludesLoaded, setExcludesLoaded] = useState(false);
 
@@ -69,19 +70,18 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
             let name = '';
             let email = '';
             let tool = '';
-            let token = '';
 
             for (const line of lines) {
                 if (line.startsWith('user.name=')) name = line.substring(10);
                 if (line.startsWith('user.email=')) email = line.substring(11);
                 if (line.startsWith('diff.tool=')) tool = line.substring(10);
-                if (line.startsWith('github.token=')) token = line.substring(13);
             }
             setUserName(name);
             setUserEmail(email);
             setDiffTool(tool);
 
-            setGithubToken(token);
+            setGithubToken('');
+            setTokenStored(await hasGitHubToken(repoPath));
         } catch (e) {
             console.error(e);
         } finally {
@@ -114,12 +114,14 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
         alert('AI settings saved!');
     };
 
-    const handleSaveToken = async () => {
+    const handleSaveToken = async (token: string) => {
         try {
-            await setConfig(repoPath, 'github.token', githubToken.trim());
-            alert('GitHub token saved to this repository\'s Git config.');
-        } catch {
-            alert('Failed to save token');
+            await setGitHubToken(token);
+            setGithubToken('');
+            setTokenStored(!!token);
+            alert(token ? 'GitHub token saved.' : 'GitHub token removed.');
+        } catch (e) {
+            alert('Failed to save token: ' + (e instanceof Error ? e.message : String(e)));
         }
     };
 
@@ -277,10 +279,11 @@ export default function SettingsDialog({ open, onOpenChange, repoPath }: Setting
                                 <div className="space-y-2 px-1 pt-2">
                                     <Label htmlFor="github-token" className="text-sm font-medium">GitHub Token</Label>
                                     <div className="flex gap-2">
-                                        <Input id="github-token" type="password" value={githubToken} onChange={e => setGithubToken(e.target.value)} disabled={!repoPath} />
-                                        <Button variant="outline" onClick={handleSaveToken} disabled={!repoPath}>Save Token</Button>
+                                        <Input id="github-token" type="password" value={githubToken} onChange={e => setGithubToken(e.target.value)} placeholder={tokenStored ? 'A token is saved' : ''} />
+                                        <Button variant="outline" onClick={() => handleSaveToken(githubToken.trim())} disabled={!githubToken.trim()}>Save Token</Button>
+                                        {tokenStored && <Button variant="ghost" onClick={() => handleSaveToken('')}>Remove</Button>}
                                     </div>
-                                    <p className="text-[10px] text-muted-foreground">Used by the Pull Requests and Issues sidebars. Stored in plain text in this repository&apos;s Git config.</p>
+                                    <p className="text-[10px] text-muted-foreground">Used by the Pull Requests and Issues sidebars. Stored encrypted by your operating system.</p>
                                 </div>
                             </TabsContent>
 

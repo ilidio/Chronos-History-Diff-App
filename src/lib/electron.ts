@@ -413,3 +413,24 @@ export function removeMenuOpenFolderListener() {
 export async function checkoutPullRequest(repoPath: string, number: number): Promise<string> {
     return safeInvoke<string>('git:checkoutPullRequest', { repoPath, number });
 }
+
+export async function getGitHubRemote(repoPath: string): Promise<{ owner: string; repo: string } | null> {
+    return safeInvoke<{ owner: string; repo: string } | null>('github:remote', repoPath);
+}
+
+export async function getPullRequests<T>(repoPath: string): Promise<T[]> {
+    return (await safeInvoke<T[]>('github:pulls', repoPath)) || [];
+}
+
+export async function getIssues<T>(repoPath: string): Promise<T[]> {
+    return (await safeInvoke<T[]>('github:issues', repoPath)) || [];
+}
+
+export async function hasGitHubToken(repoPath: string): Promise<boolean> {
+    return !!(await safeInvoke<boolean>('github:hasToken', repoPath));
+}
+
+/** An empty token removes the stored one. */
+export async function setGitHubToken(token: string): Promise<void> {
+    return safeInvoke<void>('github:setToken', token);
+}
