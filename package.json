@@ -37,6 +37,7 @@
     ],
     "files": [
       "main.js",
+      "main-utils.js",
       "preload.js",
       "public/**/*",
       "out/**/*",

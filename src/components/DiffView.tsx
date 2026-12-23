@@ -38,6 +38,7 @@ interface DiffViewProps {
   theme?: 'vs-light' | 'vs-dark';
   renderSideBySide?: boolean;
   id?: string; // Unique ID for model paths
+  revision?: number; // Changes on every load, to discard unsaved edits of the previous one
   onChange?: (value: string | undefined) => void;
   onSelectionChange?: (range: { startLine: number, endLine: number, triggerSearch?: boolean, searchText?: string, triggerCompare?: boolean } | null) => void;
   readOnly?: boolean;
@@ -64,6 +65,7 @@ export default function DiffView({
     theme = 'vs-light',
     renderSideBySide = true,
     id = 'default',
+    revision,
     onChange,
     onSelectionChange,
     readOnly = false,
@@ -80,6 +82,9 @@ export default function DiffView({
   const editorRef = useRef<any>(null);
   const modelsRef = useRef<{ original: any, modified: any } | null>(null);
   const shouldScrollRef = useRef<boolean>(false);
+  // Monaco keeps the first `onMount` callback, so it must read current values through a ref.
+  const latestRef = useRef({ original, modified, readOnly, onChange });
+  latestRef.current = { original, modified, readOnly, onChange };
 
   const handleSummarize = async () => {
     if (!original && !modified) return;
@@ -336,8 +341,8 @@ export default function DiffView({
     });
 
     // Create manual models
-    const originalModel = monaco.editor.createModel(original || '', originalLanguage || language);
-    const modifiedModel = monaco.editor.createModel(modified || '', modifiedLanguage || language);
+    const originalModel = monaco.editor.createModel(latestRef.current.original || '', originalLanguage || language);
+    const modifiedModel = monaco.editor.createModel(latestRef.current.modified || '', modifiedLanguage || language);
     
     originalModel.updateOptions({ tabSize: preferences.current.tabSize });
     modifiedModel.updateOptions({ tabSize: preferences.current.tabSize });
@@ -355,9 +360,7 @@ export default function DiffView({
     // Listen for changes in the modified editor
     const modifiedEditor = editor.getModifiedEditor();
     modifiedEditor.onDidChangeModelContent(() => {
-        if (onChange) {
-            onChange(modifiedEditor.getValue());
-        }
+        latestRef.current.onChange?.(modifiedEditor.getValue());
     });
 
     // Listen for selection changes in both editors
@@ -409,6 +412,7 @@ export default function DiffView({
                 contextMenuGroupId: 'modification',
                 contextMenuOrder: 1,
                 run: () => {
+                    if (latestRef.current.readOnly) return;
                     const originalModel = ed.getModel();
                     const selection = ed.getSelection();
                     const text = originalModel.getValueInRange(selection);
@@ -424,9 +428,7 @@ export default function DiffView({
                         forceMoveMarkers: true
                     }]);
                     
-                    if (onChange) {
-                        onChange(modifiedModel.getValue());
-                    }
+                    latestRef.current.onChange?.(modifiedModel.getValue());
                 }
             });
         }
@@ -499,6 +501,9 @@ export default function DiffView({
     if (modelsRef.current && editorRef.current) {
       const { original: originalModel, modified: modifiedModel } = modelsRef.current;
       
+      // Typing feeds the same text back through `modified`: leave the editor and cursor alone.
+      if (originalModel.getValue() === (original || '') && modifiedModel.getValue() === (modified || '')) return;
+
       try {
           // Detach models temporarily to prevent the editor from trying to render
           // invalid line numbers while we are updating the model content
@@ -532,7 +537,7 @@ export default function DiffView({
           console.error("Error updating editor models:", e);
       }
     }
-  }, [original, modified]);
+  }, [original, modified, revision]);
 
   if (!mounted) return (
       <div className="h-full flex items-center justify-center bg-muted/10 border rounded-md text-xs text-muted-foreground min-h-[300px]">

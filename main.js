@@ -4,6 +4,7 @@ const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const glob = require('glob');
 const minimatch = require('minimatch');
+const { getConflictVersions, extractMergeResult, isTrustedDevCertificate } = require('./main-utils');
 
 // Fix for PATH in packaged apps on macOS/Linux
 if (process.platform !== 'win32') {
@@ -13,7 +14,11 @@ if (process.platform !== 'win32') {
     process.env.PATH = newPath;
 }
 
-app.commandLine.appendSwitch('ignore-certificate-errors');
+app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
+    const trusted = isTrustedDevCertificate(url, app.isPackaged);
+    if (trusted) event.preventDefault();
+    callback(trusted);
+});
 
 let loadURL;
 
@@ -712,21 +717,7 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('git:getConflictVersions', async (_, { repoPath, filePath }) => {
-      try {
-          const normalizedPath = filePath.replace(/\\/g, '/');
-          
-          // Stage 1: Base, Stage 2: Ours, Stage 3: Theirs
-          const [base, ours, theirs] = await Promise.all([
-              runGit(['show', `:1:${normalizedPath}`], repoPath, { trim: false }).catch(() => ''),
-              runGit(['show', `:2:${normalizedPath}`], repoPath, { trim: false }).catch(() => ''),
-              runGit(['show', `:3:${normalizedPath}`], repoPath, { trim: false }).catch(() => '')
-          ]);
-
-          return { base, ours, theirs };
-      } catch (e) {
-          console.error("Failed to get conflict versions:", e);
-          throw e;
-      }
+      return getConflictVersions(runGit, repoPath, filePath);
   });
 
   ipcMain.handle('ai:semanticSearch', async (_, { query, history, apiKey, model, context, language }) => {
@@ -786,13 +777,13 @@ Return ONLY the merged file content, no explanations or markdown blocks.
 Language: ${language || 'English'}
 
 BASE CONTENT:
-${base.substring(0, 5000)}
+${base}
 
 OURS CONTENT:
-${ours.substring(0, 5000)}
+${ours}
 
 THEIRS CONTENT:
-${theirs.substring(0, 5000)}
+${theirs}
 
 MERGED CONTENT:`;
 
@@ -806,7 +797,7 @@ MERGED CONTENT:`;
 
           const data = await response.json();
           if (data.error) throw new Error(data.error.message);
-          return data.candidates[0].content.parts[0].text;
+          return extractMergeResult(data, ours);
       } catch (e) {
           console.error("Gemini AI Conflict Resolution Error:", e);
           throw e;

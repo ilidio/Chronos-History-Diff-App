@@ -23,7 +23,7 @@ import {
   getRepoStatus,
   addToRecentFile,
 } from '@/lib/electron';
-import { getLanguageFromPath } from '@/lib/utils';
+import { getLanguageFromPath, resolveInRepo } from '@/lib/utils';
 import ExplorerTree, { FileEntry } from '@/components/ExplorerTree';
 import ChronosHistoryList from '@/components/ChronosHistoryList';
 import InteractiveHistoryGraph from '@/components/InteractiveHistoryGraph';
@@ -72,6 +72,8 @@ interface DiffData {
   original: string;
   modified: string;
   isImage?: boolean;
+  savePath: string | null; // Working file shown on the right side; null when it is historical
+  revision: number;
 }
 
 export default function Home() {
@@ -117,6 +119,15 @@ export default function Home() {
   const [isFilteringBySelection, setIsFilteringBySelection] = useState(false);
   const [selectionGitHistory, setSelectionGitHistory] = useState<any[]>([]);
   const [selectionLocalHistory, setSelectionLocalHistory] = useState<Snapshot[]>([]);
+
+  // Each new request makes the previous ones stale, so late answers are ignored.
+  const diffRequestRef = useRef(0);
+  const historyRequestRef = useRef(0);
+
+  const showDiff = (result: Omit<DiffData, 'savePath' | 'revision'>, savePath: string | null) => {
+    setDiffData({ ...result, savePath, revision: diffRequestRef.current });
+    setModifiedContent(null);
+  };
 
   // Initial Load & Listeners
   useEffect(() => {
@@ -177,6 +188,8 @@ export default function Home() {
   // Load Folder Logic
   const handleOpenFolder = async (path: string) => {
     console.log("Opening folder:", path);
+    diffRequestRef.current++;
+    historyRequestRef.current++;
     setLoading(true);
     setRepoPath(path);
     repoPathRef.current = path; // Update ref immediately
@@ -316,6 +329,9 @@ export default function Home() {
 
   // Handle File Click
   const onFileClick = async (path: string, repoPathOverride?: string) => {
+    diffRequestRef.current++;
+    const request = ++historyRequestRef.current;
+    setLoading(false);
     setSelectedFile(path);
     setSelectedSnapshot(null);
     setSelectedCommit(null);
@@ -350,7 +366,7 @@ export default function Home() {
             }
             console.log(`[onFileClick] Loading history for: ${relativePath} in repo: ${activeRepoPath}`);
             const commits = await getFileHistory(activeRepoPath, relativePath);
-            setGitHistory(commits);
+            if (request === historyRequestRef.current) setGitHistory(commits);
         } catch (e) {
             console.error("Failed to load git history:", e);
         }
@@ -358,6 +374,7 @@ export default function Home() {
   };
 
   const onSnapshotClick = async (snapshot: Snapshot, filePathOverride?: string) => {
+    const request = ++diffRequestRef.current;
     setSelectedSnapshot(snapshot);
     setSelectedCommit(null);
     
@@ -372,7 +389,6 @@ export default function Home() {
     if (!repoPath || !targetFile) return;
 
     setLoading(true);
-    setModifiedContent(null);
     try {
        const normSelected = targetFile.replace(/\\/g, '/').toLowerCase();
        const normRepo = repoPath.replace(/\\/g, '/').toLowerCase();
@@ -400,7 +416,7 @@ export default function Home() {
                pinnedVersion.type === 'git' ? pinnedVersion.ref : null,
                snapshotRef, null
            );
-           setDiffData(result);
+           if (request === diffRequestRef.current) showDiff(result, null);
        } else {
            console.log(`Comparing Snapshot: ${snapshotRef} VS Working: ${relativePath}`);
            const result = await compareFiles(
@@ -408,18 +424,18 @@ export default function Home() {
                snapshotRef, null,
                relativePath, null
            );
-           setDiffData(result);
-           setModifiedContent(result.modified);
+           if (request === diffRequestRef.current) showDiff(result, resolveInRepo(repoPath, targetFile));
        }
     } catch (e: any) {
         console.error("Diff Error:", e);
-        setError("Failed to load diff: " + e.message);
+        if (request === diffRequestRef.current) setError("Failed to load diff: " + e.message);
     } finally {
-        setLoading(false);
+        if (request === diffRequestRef.current) setLoading(false);
     }
   };
 
   const onCommitClick = async (commit: any, filePathOverride?: string) => {
+    const request = ++diffRequestRef.current;
     setSelectedCommit(commit);
     setSelectedSnapshot(null);
     
@@ -432,7 +448,6 @@ export default function Home() {
     if (!repoPath || !targetFile) return;
 
     setLoading(true);
-    setModifiedContent(null);
     try {
        // Normalize paths for reliable stripping on Windows (handling casing and slashes)
        const normSelected = targetFile.replace(/\\/g, '/').toLowerCase();
@@ -457,7 +472,7 @@ export default function Home() {
                pinnedVersion.type === 'git' ? pinnedVersion.ref : null,
                useNewPath, commit.id
            );
-           setDiffData(result);
+           if (request === diffRequestRef.current) showDiff(result, null);
        } else {
            // Default: Compare commit with its parent (Commit N vs Commit N-1)
            console.log(`Comparing Git Commit: ${commit.id} (at ${useNewPath}) VS its Parent (at ${useOldPath})`);
@@ -466,28 +481,46 @@ export default function Home() {
                useOldPath, `${commit.id}~1`,
                useNewPath, commit.id
            );
-           setDiffData(result);
+           if (request === diffRequestRef.current) showDiff(result, null);
        }
     } catch (e: any) {
         console.error("Git Diff Error:", e);
-        setError("Failed to load git diff: " + e.message);
+        if (request === diffRequestRef.current) setError("Failed to load git diff: " + e.message);
     } finally {
-        setLoading(false);
+        if (request === diffRequestRef.current) setLoading(false);
+    }
+  };
+
+  const onCompareWithWorking = async (commit: any) => {
+    if (!selectedFile || !repoPath) return;
+    const request = ++diffRequestRef.current;
+    setSelectedCommit(commit);
+    setSelectedSnapshot(null);
+    setLoading(true);
+    try {
+        const normSelected = selectedFile.replace(/\\/g, '/').toLowerCase();
+        const normRepo = repoPath.replace(/\\/g, '/').toLowerCase();
+        let relativePath = selectedFile.replace(/\\/g, '/');
+        if (normSelected.startsWith(normRepo)) {
+            relativePath = relativePath.substring(normRepo.length).replace(/^\//, '');
+        }
+        const result = await compareFiles(repoPath, relativePath, commit.id, relativePath, null);
+        if (request === diffRequestRef.current) showDiff(result, resolveInRepo(repoPath, selectedFile));
+    } catch (e: any) {
+        if (request === diffRequestRef.current) setError(e.message);
+    } finally {
+        if (request === diffRequestRef.current) setLoading(false);
     }
   };
 
   const handleSave = async () => {
-    if (!selectedFile || modifiedContent === null) return;
-    
+    const target = diffData?.savePath;
+    if (!target || modifiedContent === null) return;
+
     setIsSaving(true);
     try {
-        await writeFile(selectedFile, modifiedContent);
-        // Refresh diff data to confirm save
-        if (selectedSnapshot) {
-            await onSnapshotClick(selectedSnapshot);
-        } else if (selectedCommit) {
-            await onCommitClick(selectedCommit);
-        }
+        await writeFile(target, modifiedContent);
+        setDiffData(current => current?.savePath === target ? { ...current, modified: modifiedContent } : current);
     } catch (e: any) {
         console.error("Save Error:", e);
         setError("Failed to save file: " + e.message);
@@ -533,7 +566,8 @@ export default function Home() {
           setMergeData({ ...versions, path: filePath });
           setMergeOpen(true);
       } catch (e: any) {
-          setError("Failed to load conflict versions: " + e.message);
+          // The error banner lives in the history overlay, which may be closed here.
+          alert("Failed to load conflict versions: " + e.message);
       } finally {
           setLoading(false);
       }
@@ -818,7 +852,7 @@ export default function Home() {
                           </div>
                       )}
                       
-                      {modifiedContent !== null && diffData && modifiedContent !== diffData.modified && (
+                      {diffData?.savePath && modifiedContent !== null && modifiedContent !== diffData.modified && (
                           <Button 
                             variant="default" 
                             size="sm" 
@@ -970,26 +1004,9 @@ export default function Home() {
 
                                                   <button 
                                                       className="absolute right-8 top-2 p-1 rounded hover:bg-primary/20 text-muted-foreground hover:text-primary opacity-0 group-hover:opacity-100 transition-opacity"
-                                                      onClick={async (e) => {
+                                                      onClick={(e) => {
                                                           e.stopPropagation();
-                                                          setSelectedCommit(commit);
-                                                          setSelectedSnapshot(null);
-                                                          setLoading(true);
-                                                          try {
-                                                              const normSelected = selectedFile.replace(/\\/g, '/').toLowerCase();
-                                                              const normRepo = repoPath.replace(/\\/g, '/').toLowerCase();
-                                                              
-                                                              let relativePath = selectedFile.replace(/\\/g, '/');
-                                                              if (normSelected.startsWith(normRepo)) {
-                                                                  relativePath = relativePath.substring(normRepo.length);
-                                                                  if (relativePath.startsWith('/')) {
-                                                                      relativePath = relativePath.substring(1);
-                                                                  }
-                                                              }
-                                                              const result = await compareFiles(repoPath, relativePath, commit.id, relativePath, null);
-                                                              setDiffData(result);
-                                                              setModifiedContent(result.modified);
-                                                          } catch (e: any) { setError(e.message); } finally { setLoading(false); }
+                                                          onCompareWithWorking(commit);
                                                       }}
                                                       title="Compare this version with Working Copy"
                                                   >
@@ -1073,6 +1090,8 @@ export default function Home() {
                                   id={selectedSnapshot?.id || selectedCommit?.id}
                                   original={diffData.original}
                                   modified={diffData.modified}
+                                  readOnly={!diffData.savePath}
+                                  revision={diffData.revision}
                                   repoPath={repoPath}
                                   filePath={selectedFile}
                                   snapshots={chronosHistory}

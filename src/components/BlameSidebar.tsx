@@ -64,7 +64,7 @@ export default function BlameSidebar({ blameData, isVisible, onClose }: BlameSid
                                     {isGit ? entry.summary : isSnapshot ? `Local: ${entry.snapshotLabel || 'Snapshot'}` : 'Unsaved local change'}
                                     { (entry.authorTime || entry.snapshotTimestamp) && (
                                         <span className="ml-2 opacity-60">
-                                            ({formatRelativeTime(new Array(entry.authorTime ? entry.authorTime * 1000 : (entry.snapshotTimestamp || 0))[0] as number)})
+                                            ({formatRelativeTime(entry.authorTime ? entry.authorTime * 1000 : (entry.snapshotTimestamp || 0))})
                                         </span>
                                     )}
                                 </span>
