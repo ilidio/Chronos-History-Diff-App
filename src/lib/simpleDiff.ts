@@ -7,56 +7,84 @@ export type DiffChange = {
     modifiedLine?: number;
 };
 
+/** Length of the common subsequence of `a` with every prefix of `b`, keeping a single row. */
+function lcsRow(a: string[], b: string[]): Int32Array {
+    const row = new Int32Array(b.length + 1);
+    for (let i = 0; i < a.length; i++) {
+        let diagonal = 0;
+        for (let j = 1; j <= b.length; j++) {
+            const above = row[j];
+            row[j] = a[i] === b[j - 1] ? diagonal + 1 : Math.max(above, row[j - 1]);
+            diagonal = above;
+        }
+    }
+    return row;
+}
+
 export function computeDiff(original: string, modified: string): DiffChange[] {
     const oldLines = original.split(/\r?\n/);
     const newLines = modified.split(/\r?\n/);
-    
-    // Simple LCS-based diff or just a simple Myers implementation.
-    // For brevity and robustness in this context, let's use a simplified greedy approach 
-    // or a standard Myers if strictly needed.
-    // Let's go with a basic trace-back LCS which is easier to implement "from scratch" 
-    // correctly than optimizing Myers for space without a library.
-    
-    const N = oldLines.length;
-    const M = newLines.length;
-    
-    // DP Matrix: LCS[i][j] = length of LCS of oldLines[0..i-1] and newLines[0..j-1]
-    // Note: This O(N*M) is slow for huge files. 
-    // If files are large (>1000 lines), this might lag. 
-    // But for a "simple internal tool", it's a start.
-    
-    const lcs = Array(N + 1).fill(0).map(() => Array(M + 1).fill(0));
-    
-    for (let i = 1; i <= N; i++) {
-        for (let j = 1; j <= M; j++) {
-            if (oldLines[i - 1] === newLines[j - 1]) {
-                lcs[i][j] = lcs[i - 1][j - 1] + 1;
-            } else {
-                lcs[i][j] = Math.max(lcs[i - 1][j], lcs[i][j - 1]);
-            }
-        }
-    }
-    
-    // Backtrack to find diff
     const changes: DiffChange[] = [];
-    let i = N;
-    let j = M;
-    
-    while (i > 0 || j > 0) {
-        if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-            changes.unshift({ type: 'keep', content: oldLines[i - 1], originalLine: i, modifiedLine: j });
-            i--;
-            j--;
-        } else if (j > 0 && (i === 0 || lcs[i][j - 1] >= lcs[i - 1][j])) {
-            changes.unshift({ type: 'insert', content: newLines[j - 1], modifiedLine: j });
-            j--;
-        } else if (i > 0 && (j === 0 || lcs[i][j - 1] < lcs[i - 1][j])) {
-            changes.unshift({ type: 'delete', content: oldLines[i - 1], originalLine: i });
-            i--;
+
+    const keep = (i: number, j: number) => changes.push({ type: 'keep', content: oldLines[i], originalLine: i + 1, modifiedLine: j + 1 });
+    const remove = (i: number) => changes.push({ type: 'delete', content: oldLines[i], originalLine: i + 1 });
+    const insert = (j: number) => changes.push({ type: 'insert', content: newLines[j], modifiedLine: j + 1 });
+
+    // Hirschberg's divide and conquer: an LCS diff in linear memory.
+    const walk = (oldStart: number, oldEnd: number, newStart: number, newEnd: number) => {
+        while (oldStart < oldEnd && newStart < newEnd && oldLines[oldStart] === newLines[newStart]) {
+            keep(oldStart++, newStart++);
         }
+        let suffix = 0;
+        while (oldStart < oldEnd && newStart < newEnd && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+            oldEnd--; newEnd--; suffix++;
+        }
+
+        if (oldStart === oldEnd) {
+            for (let j = newStart; j < newEnd; j++) insert(j);
+        } else if (newStart === newEnd) {
+            for (let i = oldStart; i < oldEnd; i++) remove(i);
+        } else if (oldEnd - oldStart === 1) {
+            const match = newLines.slice(newStart, newEnd).indexOf(oldLines[oldStart]);
+            if (match === -1) {
+                remove(oldStart);
+                for (let j = newStart; j < newEnd; j++) insert(j);
+            } else {
+                for (let j = newStart; j < newStart + match; j++) insert(j);
+                keep(oldStart, newStart + match);
+                for (let j = newStart + match + 1; j < newEnd; j++) insert(j);
+            }
+        } else {
+            const oldMiddle = (oldStart + oldEnd) >> 1;
+            const slice = newLines.slice(newStart, newEnd);
+            const head = lcsRow(oldLines.slice(oldStart, oldMiddle), slice);
+            const tail = lcsRow(oldLines.slice(oldMiddle, oldEnd).reverse(), slice.slice().reverse());
+            let split = 0;
+            for (let j = 1; j <= slice.length; j++) {
+                if (head[j] + tail[slice.length - j] > head[split] + tail[slice.length - split]) split = j;
+            }
+            walk(oldStart, oldMiddle, newStart, newStart + split);
+            walk(oldMiddle, oldEnd, newStart + split, newEnd);
+        }
+
+        for (let k = 0; k < suffix; k++) keep(oldEnd + k, newEnd + k);
+    };
+
+    walk(0, oldLines.length, 0, newLines.length);
+
+    // Within a changed block, list deletions before insertions (alignDiffChanges relies on it).
+    const ordered: DiffChange[] = [];
+    let inserts: DiffChange[] = [];
+    for (const change of changes) {
+        if (change.type === 'insert') { inserts.push(change); continue; }
+        if (change.type === 'keep') {
+            for (const pending of inserts) ordered.push(pending);
+            inserts = [];
+        }
+        ordered.push(change);
     }
-    
-    return changes;
+    for (const pending of inserts) ordered.push(pending);
+    return ordered;
 }
 
 export function alignDiffChanges(changes: DiffChange[]) {

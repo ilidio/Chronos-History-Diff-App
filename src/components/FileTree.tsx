@@ -6,13 +6,18 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, ContextMenuSeparator } from '@/components/ui/context-menu';
 
+interface FileStatus {
+    path: string;
+    status: string;
+}
+
 interface FileTreeProps {
-    files: any[];
+    files: FileStatus[];
     selectedFile: string | null;
     onFileClick: (path: string) => void;
-    onToggleStage?: (file: any) => void;
+    onToggleStage?: (file: FileStatus) => void;
     viewMode: 'workdir' | 'commit';
-    onResolve?: (file: any) => void;
+    onResolve?: (file: FileStatus) => void;
     onIgnore?: (path: string) => void;
     onHistory?: (path: string) => void;
     onCompare?: (path: string) => void;
@@ -27,12 +32,12 @@ interface TreeNode {
     name: string;
     path: string;
     children: Record<string, TreeNode>;
-    files: any[];
-    fileData?: any; // For when a directory itself is a status item
+    files: FileStatus[];
+    fileData?: FileStatus; // For when a directory itself is a status item
 }
 
 export default function FileTree({ files, selectedFile, onFileClick, onToggleStage, viewMode, onResolve, onIgnore, onHistory, onCompare, onDelete, onRename, onStash, onDiscard, checked }: FileTreeProps) {
-    const buildTree = (files: any[]) => {
+    const buildTree = (files: FileStatus[]) => {
         const root: TreeNode = { name: '', path: '', children: {}, files: [] };
         files.forEach(file => {
             const isDir = file.path.endsWith('/');
@@ -93,7 +98,7 @@ export default function FileTree({ files, selectedFile, onFileClick, onToggleSta
     );
 }
 
-function TreeItem({ node, level, selectedFile, onFileClick, onToggleStage, viewMode, onResolve, onIgnore, onHistory, onCompare, onDelete, onRename, onStash, onDiscard, checked, isRoot = false }: any) {
+function TreeItem({ node, level, selectedFile, onFileClick, onToggleStage, viewMode, onResolve, onIgnore, onHistory, onCompare, onDelete, onRename, onStash, onDiscard, checked, isRoot = false }: Omit<FileTreeProps, 'files'> & { node: TreeNode; level: number; isRoot?: boolean }) {
     const [isOpen, setIsOpen] = useState(true);
 
     const hasContent = Object.keys(node.children).length > 0 || node.files.length > 0;
@@ -108,7 +113,7 @@ function TreeItem({ node, level, selectedFile, onFileClick, onToggleStage, viewM
         <div 
             className={`flex items-center py-1 px-2 group cursor-pointer rounded select-none sticky top-0 bg-background z-10 ${file && selectedFile === file.path ? 'bg-primary/10 border-primary/20' : 'hover:bg-muted'}`}
             style={{ paddingLeft: `${level * 12 + 8}px` }}
-            onClick={(e) => {
+            onClick={() => {
                 // If it's a status item, clicking selects it. Otherwise toggles open.
                 // Actually standard behavior: arrow toggles, name toggles? 
                 // Let's make: Arrow always toggles. Name: if status item -> select, else toggle.
@@ -188,7 +193,7 @@ function TreeItem({ node, level, selectedFile, onFileClick, onToggleStage, viewM
 
             {isOpen && (
                 <div>
-                    {Object.values(node.children).sort((a: any, b: any) => a.name.localeCompare(b.name)).map((child: any) => (
+                    {Object.values(node.children).sort((a, b) => a.name.localeCompare(b.name)).map((child) => (
                         <TreeItem 
                             key={child.path} 
                             node={child} 
@@ -208,7 +213,7 @@ function TreeItem({ node, level, selectedFile, onFileClick, onToggleStage, viewM
                             checked={checked}
                         />
                     ))}
-                    {node.files.sort((a: any, b: any) => a.path.localeCompare(b.path)).map((file: any) => {
+                    {node.files.sort((a, b) => a.path.localeCompare(b.path)).map((file) => {
                         const isDir = file.path.endsWith('/');
                         const fileName = file.path.replace(/\/$/, '').split('/').pop();
                         const isStaged = checked !== undefined ? checked : (file.status.includes("Index") || file.status === "Staged");
@@ -287,7 +292,7 @@ function TreeItem({ node, level, selectedFile, onFileClick, onToggleStage, viewM
                                      <ContextMenuItem onClick={() => {
                                          const newName = prompt("New filename:", file.path);
                                          if (newName && newName !== file.path) {
-                                             (onRename as any)?.(file.path, newName);
+                                             onRename?.(file.path, newName);
                                          }
                                      }}>
                                         <FileText className="w-3 h-3 mr-2" /> Rename

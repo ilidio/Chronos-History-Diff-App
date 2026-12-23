@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from 'cmdk';
 import { lsFiles } from '@/lib/electron';
 import { FileText, Loader2 } from 'lucide-react';
@@ -19,6 +19,7 @@ export default function FileSearchDialog({ open, onOpenChange, repoPath, onSelec
 
     useEffect(() => {
         if (open && repoPath) {
+            // eslint-disable-next-line react-hooks/set-state-in-effect -- shows the spinner while the files load
             setLoading(true);
             lsFiles(repoPath)
                 .then(output => setFiles(output.split('\n').filter(Boolean)))

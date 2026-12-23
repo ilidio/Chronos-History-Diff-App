@@ -2,7 +2,7 @@
 
 import React from 'react';
 import * as Slider from '@radix-ui/react-slider';
-import { History, ChevronLeft, ChevronRight, Clock } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clock } from 'lucide-react';
 
 interface TimeMachineSliderProps {
     currentIndex: number;

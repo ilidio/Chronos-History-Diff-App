@@ -7,6 +7,7 @@ import { useState, useEffect } from 'react';
 import { getFileHistory } from '@/lib/electron';
 import { Loader2 } from 'lucide-react';
 import ChronosLogo from './ChronosLogo';
+import type { LogCommit } from '@/lib/types';
 
 interface FileHistoryDialogProps {
     open: boolean;
@@ -16,12 +17,13 @@ interface FileHistoryDialogProps {
 }
 
 export default function FileHistoryDialog({ open, onOpenChange, repoPath, filePath }: FileHistoryDialogProps) {
-    const [commits, setCommits] = useState<any[]>([]);
+    const [commits, setCommits] = useState<LogCommit[]>([]);
     const [loading, setLoading] = useState(false);
-    const [selectedCommit, setSelectedCommit] = useState<any>(null);
+    const [selectedCommit, setSelectedCommit] = useState<LogCommit | null>(null);
 
     useEffect(() => {
         if (open && repoPath && filePath) {
+            // eslint-disable-next-line react-hooks/set-state-in-effect -- shows the spinner while the history loads
             setLoading(true);
             getFileHistory(repoPath, filePath)
                 .then(parsedCommits => {

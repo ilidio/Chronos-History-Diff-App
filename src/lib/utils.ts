@@ -79,3 +79,30 @@ export function formatRelativeTime(date: Date | number): string {
     if (diff < 2592000) return `${Math.floor(diff / 86400)}d ago`;
     return new Date(then).toLocaleDateString();
 }
+
+export const DEFAULT_AI_MODEL = 'gemini-3-flash-preview';
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Splits `text` around the matches of a search pattern, for highlighting.
+ * A pattern that is not a valid JavaScript regex (git accepts `foo(`) is taken literally.
+ */
+export function splitMatches(text: string, query: string): { text: string, match: boolean }[] {
+    let regex: RegExp;
+    try {
+        regex = new RegExp(query, 'gi');
+    } catch {
+        regex = new RegExp(escapeRegExp(query), 'gi');
+    }
+    const parts: { text: string, match: boolean }[] = [];
+    let last = 0;
+    for (const found of text.matchAll(regex)) {
+        if (!found[0]) continue;
+        if (found.index > last) parts.push({ text: text.slice(last, found.index), match: false });
+        parts.push({ text: found[0], match: true });
+        last = found.index + found[0].length;
+    }
+    if (last < text.length) parts.push({ text: text.slice(last), match: false });
+    return parts;
+}

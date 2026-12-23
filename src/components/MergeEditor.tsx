@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
-import Editor, { DiffEditor, loader } from '@monaco-editor/react';
+import React, { useState, useEffect } from 'react';
+import Editor, { loader } from '@monaco-editor/react';
 import { Button } from './ui/button';
-import { Check, X, ArrowLeft, ArrowRight, Save, Info, Sparkles, Loader2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Save, Info, Sparkles, Loader2 } from 'lucide-react';
 import { resolveConflict } from '@/lib/electron';
+import { errorMessage } from '@/lib/types';
+import { DEFAULT_AI_MODEL } from '@/lib/utils';
+import { DialogTitle, DialogDescription } from './ui/dialog';
 
 interface MergeEditorProps {
     base: string;
@@ -45,13 +48,13 @@ export default function MergeEditor({
         setAiLoading(true);
         try {
             const apiKey = localStorage.getItem('ai_api_key') || '';
-            const model = localStorage.getItem('ai_model') || 'gemini-1.5-flash';
+            const model = localStorage.getItem('ai_model') || DEFAULT_AI_MODEL;
             const merged = await resolveConflict(base, ours, theirs, apiKey, model, 'English');
             if (merged) {
                 setResult(merged);
             }
-        } catch (e: any) {
-            alert("AI Resolution failed: " + e.message);
+        } catch (e) {
+            alert("AI Resolution failed: " + errorMessage(e));
         } finally {
             setAiLoading(false);
         }
@@ -64,13 +67,13 @@ export default function MergeEditor({
             {/* Header */}
             <div className="bg-muted/30 border-b p-4 flex items-center justify-between">
                 <div className="flex flex-col">
-                    <h2 className="text-sm font-bold flex items-center gap-2">
+                    <DialogTitle className="text-sm font-bold flex items-center gap-2">
                         <span className="w-2 h-2 rounded-full bg-orange-500 animate-pulse" />
                         3-Way Merge Resolution
-                    </h2>
-                    <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">
+                    </DialogTitle>
+                    <DialogDescription className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">
                         Base version vs Local (Ours) vs Remote (Theirs)
-                    </p>
+                    </DialogDescription>
                 </div>
                 <div className="flex items-center gap-2">
                     <Button 

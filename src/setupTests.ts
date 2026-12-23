@@ -15,7 +15,7 @@ if (typeof document !== 'undefined' && !document.queryCommandSupported) {
 
 // Mock Electron IPC
 if (typeof window !== 'undefined') {
-  (window as any).require = (module: string) => {
+  (window as unknown as { require: (module: string) => unknown }).require = (module: string) => {
     if (module === 'electron') {
       return {
         ipcRenderer: mockIpcRenderer,

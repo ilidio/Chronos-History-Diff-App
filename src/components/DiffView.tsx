@@ -1,6 +1,8 @@
 'use client';
 
-import { DiffEditor, loader } from '@monaco-editor/react';
+import { DiffEditor, loader, type DiffOnMount } from '@monaco-editor/react';
+import type { editor as MonacoEditor } from 'monaco-editor';
+import { errorMessage, type BlameEntry } from '@/lib/types';
 import { useEffect, useState, useRef } from 'react';
 import TimeMachineSlider from './TimeMachineSlider';
 import { summarizeDiff, getGitBlame, getLocalBlame, saveFile, writeFile, externalDiff, getConfig } from '@/lib/electron';
@@ -8,7 +10,8 @@ import { Sparkles, Loader2, X, MessageSquareText, UserCheck, Download, ExternalL
 import { Button } from './ui/button';
 import { ScrollArea } from './ui/scroll-area';
 import BlameSidebar from './BlameSidebar';
-import { computeDiff } from '@/lib/simpleDiff';
+import { buildDiffReport } from '@/lib/diffReport';
+import { DEFAULT_AI_MODEL } from '@/lib/utils';
 
 // Initialize Monaco once
 if (typeof window !== 'undefined') {
@@ -76,11 +79,12 @@ export default function DiffView({
   const [summary, setSummary] = useState<string | null>(null);
   const [showAiPanel, setShowAiPanel] = useState(false);
   const [showBlame, setShowBlame] = useState(false);
-  const [blameData, setBlameData] = useState<any[]>([]);
+  const [blameData, setBlameData] = useState<BlameEntry[]>([]);
+  const [blameRows, setBlameRows] = useState<{ tops: number[], height: number }>({ tops: [], height: 20 });
   const [blameLoading, setBlameLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const editorRef = useRef<any>(null);
-  const modelsRef = useRef<{ original: any, modified: any } | null>(null);
+  const editorRef = useRef<MonacoEditor.IStandaloneDiffEditor | null>(null);
+  const modelsRef = useRef<{ original: MonacoEditor.ITextModel, modified: MonacoEditor.ITextModel } | null>(null);
   const shouldScrollRef = useRef<boolean>(false);
   // Monaco keeps the first `onMount` callback, so it must read current values through a ref.
   const latestRef = useRef({ original, modified, readOnly, onChange });
@@ -92,14 +96,14 @@ export default function DiffView({
     setShowAiPanel(true);
     try {
         const apiKey = localStorage.getItem('ai_api_key') || '';
-        const model = localStorage.getItem('ai_model') || 'gemini-1.5-flash';
+        const model = localStorage.getItem('ai_model') || DEFAULT_AI_MODEL;
         const context = localStorage.getItem('ai_context') || '';
         const lang = 'English'; // Could be dynamic
         
         const result = await summarizeDiff(original, modified, apiKey, model, context, lang);
         setSummary(result);
-    } catch (e: any) {
-        setSummary(`Error: ${e.message}`);
+    } catch (e) {
+        setSummary(`Error: ${errorMessage(e)}`);
     } finally {
         setAiLoading(false);
     }
@@ -123,9 +127,9 @@ export default function DiffView({
 
           // Merge blame data
           const lines = modified.split('\n');
-          const merged: any[] = lines.map((_, i) => {
+          const merged: BlameEntry[] = lines.map((_, i) => {
               const lineNum = i + 1;
-              const git = gitBlame.find((b: any) => b.line === lineNum);
+              const git = gitBlame.find((b) => b.line === lineNum);
               const local = localBlame[i];
               return {
                   line: lineNum,
@@ -147,121 +151,13 @@ export default function DiffView({
           const { canceled, filePath: savePath } = await saveFile('diff-report.html', [{ name: 'HTML Report', extensions: ['html'] }]);
           if (canceled || !savePath) return;
 
-          const diffLines = computeDiff(original, modified);
-          let diffHtml = '';
-          diffLines.forEach((change) => {
-              let cls = '';
-              let sign = '&nbsp;';
-              if (change.type === 'insert') { cls = 'insert'; sign = '+'; }
-              else if (change.type === 'delete') { cls = 'delete'; sign = '-'; }
-
-              diffHtml += `<div class="line ${cls}">
-                  <div class="line-num">${change.originalLine || ''}</div>
-                  <div class="line-num">${change.modifiedLine || ''}</div>
-                  <div class="content"><span class="sign">${sign}</span>${change.content.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>
-              </div>`;
-          });
-
-          const aiSummaryHtml = summary ? `
-            <div class="summary">
-                <h2>AI Analysis</h2>
-                <div style="white-space: pre-wrap;">${summary.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</div>
-            </div>
-          ` : '';
-
-          const fullHtml = `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Chronos History Diff Report</title>
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css" rel="stylesheet" />
-    <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.5; color: #333; margin: 0; padding: 20px; background-color: #f5f5f5; }
-        .container { max-width: 1200px; margin: 0 auto; background: white; padding: 30px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
-        .header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; border-bottom: 1px solid #eee; padding-bottom: 20px; }
-        h1 { margin: 0; font-size: 24px; color: #111; }
-        .meta { color: #666; font-size: 14px; }
-        .search-box { margin-bottom: 20px; position: sticky; top: 10px; z-index: 100; }
-        #diff-search { width: 100%; padding: 12px 15px; border: 1px solid #ddd; border-radius: 6px; box-shadow: 0 2px 5px rgba(0,0,0,0.05); font-size: 14px; }
-        .diff-container { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; border: 1px solid #ddd; border-radius: 4px; overflow: hidden; background: #fff; }
-        .line { display: flex; white-space: pre; min-height: 1.5em; border-bottom: 1px solid #f0f0f0; }
-        .line:last-child { border-bottom: none; }
-        .line-num { width: 50px; text-align: right; padding-right: 10px; color: #999; user-select: none; background: #fafafa; border-right: 1px solid #eee; flex-shrink: 0; }
-        .content { flex: 1; padding-left: 10px; overflow-x: auto; }
-        .insert { background-color: #e6ffec !important; }
-        .delete { background-color: #ffebe9 !important; }
-        .insert .content { background-color: #ccffd8; }
-        .delete .content { background-color: #ffd7d5; }
-        .sign { width: 20px; display: inline-block; text-align: center; opacity: 0.5; font-weight: bold; }
-        .summary { margin-top: 20px; padding: 15px; background: #f0f7ff; border-left: 4px solid #0066cc; border-radius: 0 4px 4px 0; margin-bottom: 20px; }
-        .summary h2 { margin-top: 0; font-size: 16px; color: #004d99; }
-        .hidden { display: none !important; }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <div>
-                <h1>Chronos Diff Report</h1>
-                <div class="meta">
-                    <p><strong>File:</strong> ${filePath || 'N/A'}</p>
-                    <p><strong>Generated:</strong> ${new Date().toLocaleString()}</p>
-                </div>
-            </div>
-            <div style="text-align: right; color: #999; font-size: 12px;">
-                Generated by <a href="https://github.com/ilidio/Chronos-History-Diff-App" style="color: #0066cc;">Chronos History Diff</a>
-            </div>
-        </div>
-        
-        ${aiSummaryHtml}
-
-        <div class="search-box">
-            <input type="text" id="diff-search" placeholder="Filter diff lines by content..." autocomplete="off">
-        </div>
-
-        <div class="diff-container" id="diff-root">
-            ${diffHtml}
-        </div>
-    </div>
-
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-javascript.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-typescript.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-css.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-json.min.js"></script>
-
-    <script>
-        // Simple search filter
-        const searchInput = document.getElementById('diff-search');
-        const lines = document.querySelectorAll('.line');
-
-        searchInput.addEventListener('input', (e) => {
-            const term = e.target.value.toLowerCase();
-            lines.forEach(line => {
-                const content = line.querySelector('.content').textContent.toLowerCase();
-                if (content.includes(term)) {
-                    line.classList.remove('hidden');
-                } else {
-                    line.classList.add('hidden');
-                }
-            });
-        });
-
-        // Trigger Prism highlighting manually for each line if needed, 
-        // though we've just injected raw text for now.
-        // For better highlighting, we should have wrapped content in <code> tags.
-    </script>
-</body>
-</html>
-          `;
+          const fullHtml = buildDiffReport({ original, modified, filePath, language, summary });
 
           await writeFile(savePath, fullHtml);
           alert(`Report saved to: ${savePath}`);
-      } catch (e: any) {
+      } catch (e) {
           console.error("Failed to export report:", e);
-          alert(`Export failed: ${e.message}`);
+          alert(`Export failed: ${errorMessage(e)}`);
       } finally {
           setExporting(false);
       }
@@ -274,8 +170,8 @@ export default function DiffView({
           const toolLine = config.split('\n').find((l: string) => l.startsWith('diff.tool='));
           const tool = toolLine ? toolLine.split('=')[1] : '';
           await externalDiff(original, modified, tool);
-      } catch (e: any) {
-          alert(`Failed to open external diff: ${e.message}`);
+      } catch (e) {
+          alert(`Failed to open external diff: ${errorMessage(e)}`);
       }
   };
 
@@ -320,7 +216,7 @@ export default function DiffView({
           try {
             // Standard Monaco way to detach models from a diff editor
             editorRef.current.setModel(null);
-          } catch (e) {
+          } catch {
             // Editor might already be disposed
           }
         }
@@ -332,11 +228,11 @@ export default function DiffView({
     };
   }, []);
 
-  const handleEditorDidMount = (editor: any, monaco: any) => {
+  const handleEditorDidMount: DiffOnMount = (editor, monaco) => {
     editorRef.current = editor;
     
     // Apply tab size to the model creation if possible, or via options
-    monaco.editor.getModels().forEach((model: any) => {
+    monaco.editor.getModels().forEach((model: MonacoEditor.ITextModel) => {
         model.updateOptions({ tabSize: preferences.current.tabSize });
     });
 
@@ -404,7 +300,7 @@ export default function DiffView({
     });
 
     // Add Context Menu Actions
-    const addActions = (ed: any, isOriginal: boolean = false) => {
+    const addActions = (ed: MonacoEditor.IStandaloneCodeEditor, isOriginal = false) => {
         if (isOriginal) {
             ed.addAction({
                 id: 'chronos-restore-line',
@@ -413,13 +309,13 @@ export default function DiffView({
                 contextMenuOrder: 1,
                 run: () => {
                     if (latestRef.current.readOnly) return;
-                    const originalModel = ed.getModel();
-                    const selection = ed.getSelection();
+                    const originalModel = ed.getModel()!;
+                    const selection = ed.getSelection()!;
                     const text = originalModel.getValueInRange(selection);
                     
                     const modifiedEditor = editor.getModifiedEditor();
-                    const modifiedModel = modifiedEditor.getModel();
-                    const modifiedSelection = modifiedEditor.getSelection();
+                    const modifiedModel = modifiedEditor.getModel()!;
+                    const modifiedSelection = modifiedEditor.getSelection()!;
                     
                     // Apply change to modified model at the same position or current modified selection
                     modifiedEditor.executeEdits('chronos-restore', [{
@@ -458,8 +354,8 @@ export default function DiffView({
             contextMenuGroupId: 'navigation',
             contextMenuOrder: 2,
             run: () => {
-                const model = ed.getModel();
-                const selection = ed.getSelection();
+                const model = ed.getModel()!;
+                const selection = ed.getSelection()!;
                 const text = model.getValueInRange(selection);
                 if (text && onSelectionChange) {
                     onSelectionChange({
@@ -492,9 +388,27 @@ export default function DiffView({
         });
     };
 
-    addActions(editor.getModifiedEditor(), false);
-    addActions(editor.getOriginalEditor(), true);
+    addActions(editor.getModifiedEditor() as MonacoEditor.IStandaloneCodeEditor, false);
+    addActions(editor.getOriginalEditor() as MonacoEditor.IStandaloneCodeEditor, true);
   };
+
+  // Keep the blame rows next to their lines while the editor scrolls or realigns.
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!showBlame || !editor?.getModifiedEditor) return;
+    const modifiedEditor = editor.getModifiedEditor();
+    if (!modifiedEditor.getTopForLineNumber) return;
+
+    const sync = () => {
+        const scrollTop = modifiedEditor.getScrollTop();
+        const tops = blameData.map((_, i) => modifiedEditor.getTopForLineNumber(i + 1) - scrollTop);
+        const height = tops.length > 1 ? Math.min(...tops.slice(1).map((top, i) => top - tops[i])) : 20;
+        setBlameRows({ tops, height: height > 0 ? height : 20 });
+    };
+    sync();
+    const listeners = [modifiedEditor.onDidScrollChange(sync), editor.onDidUpdateDiff(sync)];
+    return () => listeners.forEach((listener) => listener?.dispose());
+  }, [showBlame, blameData]);
 
   // Update model content when props change
   useEffect(() => {
@@ -554,10 +468,10 @@ export default function DiffView({
               Merge Conflicts Detected
           </div>
       )}
-      <div className="flex-1 relative h-full w-full min-h-[300px]">
+      <div className="flex-1 relative h-full w-full min-h-[300px] min-w-0">
         {/* Floating AI & Blame Triggers */}
-        <div className="absolute top-4 right-10 z-10 flex flex-col items-end gap-2">
-            <div className="flex gap-2">
+        <div className="absolute top-4 left-2 right-10 z-10 flex flex-col items-end gap-2 pointer-events-none [&>*]:pointer-events-auto">
+            <div className="flex flex-wrap justify-end gap-2 max-w-full">
                 <Button 
                     size="sm" 
                     variant="outline"
@@ -672,6 +586,7 @@ export default function DiffView({
             
             <BlameSidebar 
                 isVisible={showBlame} 
+                rows={blameRows}
                 blameData={blameData} 
                 onClose={() => setShowBlame(false)} 
             />

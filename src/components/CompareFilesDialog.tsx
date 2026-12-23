@@ -2,13 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Separator } from '@/components/ui/separator';
 import { Search, FileText, ArrowRightLeft, Loader2, X, GitBranch, MousePointer2, Sparkles, Save, FileEdit, Maximize2, Minimize2 } from 'lucide-react';
 import { compareFiles, lsFiles, getBranches, readChronosHistoryIndex, getFileHistory, getLog, writeFile } from '@/lib/electron';
 import DiffView from './DiffView';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from 'cmdk';
 import { getLanguageFromPath, sliceLines, sliceBounds, spliceLines, resolveInRepo } from '@/lib/utils';
 import ChronosLogo from './ChronosLogo';
+import { errorMessage, type BranchInfo, type DiffResult, type LogCommit, type Snapshot } from '@/lib/types';
 
 interface CompareFilesDialogProps {
     open: boolean;
@@ -30,15 +30,15 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
     const [modeB, setModeB] = useState<CompareMode>('working');
 
     const [loading, setLoading] = useState(false);
-    const [diffData, setDiffData] = useState<any>(null);
+    const [diffData, setDiffData] = useState<(DiffResult & { save: { path: string, full: string, slice: { start: number, end: number } | null } | null }) | null>(null);
     const compareRequestRef = useRef(0);
     const [editableContent, setEditableContent] = useState<string | null>(null);
     const [isSaving, setIsSaving] = useState(false);
     const [files, setFiles] = useState<string[]>([]);
-    const [branches, setBranches] = useState<any[]>([]);
-    const [gitHistory, setGitHistory] = useState<any[]>([]);
-    const [repoHistory, setRepoHistory] = useState<any[]>([]);
-    const [historySnapshots, setHistorySnapshots] = useState<any[]>([]);
+    const [branches, setBranches] = useState<BranchInfo[]>([]);
+    const [gitHistory, setGitHistory] = useState<LogCommit[]>([]);
+    const [repoHistory, setRepoHistory] = useState<LogCommit[]>([]);
+    const [historySnapshots, setHistorySnapshots] = useState<Snapshot[]>([]);
     const [gitTab, setGitTab] = useState<'branches' | 'file' | 'repo'>('branches');
     const [filterByFile, setFilterByFile] = useState(false);
     
@@ -78,6 +78,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
             setIsHeaderVisible(true);
             setFilterByFile(false);
         }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reloads only when the dialog or its inputs change
     }, [open, initialFileA, initialRange, repoPath]);
 
     const loadFiles = async () => {
@@ -98,7 +99,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
             // when the other side is 'working'
             const isComparingWithWorking = (type === 'refA' && modeB === 'working') || (type === 'refB' && modeA === 'working');
             if (isComparingWithWorking) {
-                setBranches(b.filter((branch: any) => !branch.isCurrentRepositoryHead));
+                setBranches(b.filter((branch) => !branch.isCurrentRepositoryHead));
             } else {
                 setBranches(b);
             }
@@ -109,11 +110,11 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
         try {
             const index = await readChronosHistoryIndex(repoPath);
             const normalized = filePath.replace(/\\/g, '/').toLowerCase();
-            const filtered = index.snapshots.filter((s: any) => {
+            const filtered = index.snapshots.filter((s) => {
                 const sPath = s.filePath.replace(/\\/g, '/').toLowerCase();
                 return sPath === normalized || filePath.endsWith(sPath);
             });
-            setHistorySnapshots(filtered.sort((a: any, b: any) => b.timestamp - a.timestamp));
+            setHistorySnapshots(filtered.sort((a, b) => b.timestamp - a.timestamp));
         } catch (e) { console.error(e); }
     };
 
@@ -149,11 +150,19 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
         } catch (e) { console.error(e); }
     };
 
+    const confirmDiscard = () =>
+        !diffData || editableContent === diffData.modified || window.confirm('Discard your unsaved changes?');
+
+    const handleClose = () => {
+        if (confirmDiscard()) onOpenChange(false);
+    };
+
     const handleCompare = async () => {
         if (!pathA || !pathB || !repoPath) {
             window.alert(`Required:\n- Source: ${pathA || 'Missing'}\n- Target: ${pathB || 'Missing'}\n- Project: ${repoPath || 'Missing'}`);
             return;
         }
+        if (!confirmDiscard()) return;
         const request = ++compareRequestRef.current;
         setLoading(true);
         setDiffData(null);
@@ -187,8 +196,8 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
             }
             setDiffData({ ...data, save });
             setEditableContent(data?.modified || '');
-        } catch (e: any) {
-            alert("Comparison Failed: " + e.message);
+        } catch (e) {
+            alert("Comparison Failed: " + errorMessage(e));
         } finally { setLoading(false); }
     };
 
@@ -203,7 +212,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
             const nextSlice = slice && { start: slice.start, end: slice.start + editableContent.split('\n').length };
             setDiffData({ ...diffData, modified: editableContent, save: { path, full: contentToWrite, slice: nextSlice } });
             alert("Saved!");
-        } catch (e: any) { alert("Failed: " + e.message); } finally { setIsSaving(false); }
+        } catch (e) { alert("Failed: " + errorMessage(e)); } finally { setIsSaving(false); }
     };
 
     const handleSelect = (value: string) => {
@@ -252,7 +261,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
                             <Button variant="outline" size="sm" className="h-10 gap-2 text-xs font-bold uppercase border-primary/20 text-primary hover:bg-primary/5" onClick={() => setIsHeaderVisible(false)}>
                                 <Maximize2 className="h-4 w-4" /> Expand Editor
                             </Button>
-                            <Button variant="ghost" size="icon" className="h-10 w-10 hover:bg-destructive/10 hover:text-destructive transition-colors" onClick={() => onOpenChange(false)}>
+                            <Button variant="ghost" size="icon" className="h-10 w-10 hover:bg-destructive/10 hover:text-destructive transition-colors" onClick={handleClose}>
                                 <X className="h-6 w-6" />
                             </Button>
                         </div>
@@ -335,7 +344,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
                             <Button variant="default" size="sm" className="h-9 px-6 bg-green-600 hover:bg-green-700 text-white font-bold gap-2 shadow-lg animate-in zoom-in" onClick={handleSave} disabled={isSaving}><Save className={`h-4 w-4 ${isSaving ? 'animate-pulse' : ''}`} />{isSaving ? 'Saving...' : 'Save Changes'}</Button>
                         )}
                         <Button variant="outline" size="sm" className="h-9 gap-2 text-xs font-bold uppercase border-primary/20 text-primary hover:bg-primary/5" onClick={() => setIsHeaderVisible(true)}><Minimize2 className="h-4 w-4" /> Restore Controls</Button>
-                        <Button variant="ghost" size="icon" className="h-9 w-9 hover:bg-destructive/10 hover:text-destructive transition-colors" onClick={() => onOpenChange(false)}><X className="h-5 w-5" /></Button>
+                        <Button variant="ghost" size="icon" className="h-9 w-9 hover:bg-destructive/10 hover:text-destructive transition-colors" onClick={handleClose}><X className="h-5 w-5" /></Button>
                     </div>
                 </div>
             )}
@@ -433,7 +442,7 @@ export default function CompareFilesDialog({ open, onOpenChange, repoPath, initi
                             {isSaving ? 'Saving...' : 'Save to Disk'}
                         </Button>
                     )}
-                    <Button variant="outline" className="h-10 px-6 font-semibold shadow-sm" onClick={() => onOpenChange(false)}>Cancel</Button>
+                    <Button variant="outline" className="h-10 px-6 font-semibold shadow-sm" onClick={handleClose}>Cancel</Button>
                     <Button className="h-10 px-10 shadow-xl font-black bg-primary text-primary-foreground rounded-md active:scale-95 transition-transform" onClick={handleCompare} disabled={loading}>
                         {loading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Analyzing...</> : "Run Comparison"}
                     </Button>

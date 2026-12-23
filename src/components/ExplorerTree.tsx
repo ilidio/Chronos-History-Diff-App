@@ -16,7 +16,7 @@ export interface FileEntry {
 const HeatIndicator = ({ count }: { count: number }) => {
     if (count === 0) return null;
     let color = 'bg-slate-400/20';
-    let title = `${count} snapshots`;
+    const title = `${count} snapshots`;
     
     if (count > 20) color = 'bg-red-500 shadow-[0_0_5px_rgba(239,68,68,0.5)]';
     else if (count > 10) color = 'bg-orange-500';
@@ -168,6 +168,7 @@ function TreeItem({
 
   useEffect(() => {
     if (expandCollapseToken === 'expand') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reacts to the Expand All button
       setIsOpen(true);
     } else if (expandCollapseToken === 'collapse' && !isRoot) {
       setIsOpen(false);

@@ -52,6 +52,7 @@ export default function AboutDialog({ open, onOpenChange, appVersion }: AboutDia
                     <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground mb-4 opacity-60">
                         A product of
                     </p>
+                    {/* eslint-disable-next-line @next/next/no-img-element -- static export: there is no image optimiser */}
                     <img 
                         src="/m0k4_tools.png" 
                         alt="M0K4 Tools" 

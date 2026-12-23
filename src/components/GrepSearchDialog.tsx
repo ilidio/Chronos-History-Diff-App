@@ -1,19 +1,21 @@
 'use client';
 
 import { useState } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { grepHistory, semanticSearch, getLog, rebuildIndex, indexedSearch, getSearchSnippet } from '@/lib/electron';
+import { splitMatches, DEFAULT_AI_MODEL } from '@/lib/utils';
+import type { SearchResult } from '@/lib/types';
 import { Search, Loader2, Calendar, User, Hash, Sparkles, RefreshCw, FileText, History, Maximize2, Minimize2 } from 'lucide-react';
 
 interface GrepSearchDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     repoPath: string;
-    onCommitSelect: (commit: any) => void;
+    onCommitSelect: (result: SearchResult) => void;
     onFileSelect?: (filePath: string) => void;
 }
 
@@ -23,7 +25,7 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
     const [startDate, setStartDate] = useState('');
     const [endDate, setEndDate] = useState('');
     const [showFilters, setShowFilters] = useState(false);
-    const [results, setResults] = useState<any[]>([]);
+    const [results, setResults] = useState<SearchResult[]>([]);
     const [loading, setLoading] = useState(false);
     const [searchMode, setSearchMode] = useState<'grep' | 'semantic' | 'indexed'>('grep');
     const [isIndexing, setIsIndexing] = useState(false);
@@ -44,8 +46,8 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
             } else if (searchMode === 'indexed') {
                 const { files, snapshots } = await indexedSearch(pattern, userFilter, startDate, endDate);
                 setResults([
-                    ...files.map(f => ({ ...f, type: 'file', id: f.path })),
-                    ...snapshots.map(s => ({ ...s, type: 'snapshot' }))
+                    ...files.map(f => ({ ...f, type: 'file' as const, id: f.path })),
+                    ...snapshots.map(s => ({ ...s, type: 'snapshot' as const }))
                 ]);
             } else {
                 await handleSemanticSearch();
@@ -58,8 +60,8 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
         }
     };
 
-    const handleResultClick = async (item: any) => {
-        const id = item.id || item.path;
+    const handleResultClick = async (item: SearchResult) => {
+        const id = item.id || item.path || '';
         setSelectedId(id);
         
         if (item.snippet) {
@@ -67,13 +69,13 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
             return;
         }
 
-        if (item.type === 'git' && item.files?.length > 0) {
+        if (item.type === 'git' && item.files?.length) {
             setPreviewLoading(true);
             try {
                 // Get snippet for the first changed file in the commit
                 const snippet = await getSearchSnippet(repoPath, item.id, pattern, item.files[0]);
                 setPreviewContent(snippet || "No preview available for this commit.");
-            } catch (e) {
+            } catch {
                 setPreviewContent("Error loading preview.");
             } finally {
                 setPreviewLoading(false);
@@ -83,9 +85,9 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
         }
     };
 
-    const handleResultDoubleClick = (item: any) => {
+    const handleResultDoubleClick = (item: SearchResult) => {
         if (item.type === 'file') {
-            onFileSelect?.(item.path);
+            if (item.path) onFileSelect?.(item.path);
         } else if (item.type === 'snapshot') {
             // Ensure we select the file first so the history browser opens correctly
             if (item.filePath) onFileSelect?.(item.filePath);
@@ -104,13 +106,12 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
 
     const highlightMatch = (text: string, query: string) => {
         if (!query || !text) return text;
-        const parts = text.split(new RegExp(`(${query})`, 'gi'));
         return (
             <span>
-                {parts.map((part, i) => 
-                    part.toLowerCase() === query.toLowerCase() 
-                        ? <span key={i} className="bg-blue-500/30 text-blue-700 dark:text-blue-300 px-0.5 rounded">{part}</span> 
-                        : part
+                {splitMatches(text, query).map((part, i) => 
+                    part.match 
+                        ? <span key={i} className="bg-blue-500/30 text-blue-700 dark:text-blue-300 px-0.5 rounded">{part.text}</span> 
+                        : part.text
                 )}
             </span>
         );
@@ -170,7 +171,7 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
                                 Working File
                             </div>
                         </div>
-                        <div className="text-sm font-bold truncate">{highlightMatch(item.path, pattern)}</div>
+                        <div className="text-sm font-bold truncate">{highlightMatch(item.path || '', pattern)}</div>
                     </div>
                 );
             }
@@ -201,7 +202,7 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
                         )}
                     </div>
                     <div className="text-sm font-bold mb-2 group-hover:text-primary transition-colors leading-tight">
-                        {highlightMatch(item.message, pattern)}
+                        {highlightMatch(item.message || '', pattern)}
                     </div>
                     <div className="flex items-center gap-3">
                         <div className="flex items-center gap-1.5 text-[10px] font-medium text-muted-foreground bg-muted px-2 py-1 rounded-full">
@@ -217,7 +218,7 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
     const handleSemanticSearch = async () => {
         try {
             const apiKey = localStorage.getItem('ai_api_key') || '';
-            const model = localStorage.getItem('ai_model') || 'gemini-1.5-flash';
+            const model = localStorage.getItem('ai_model') || DEFAULT_AI_MODEL;
             const context = localStorage.getItem('ai_context') || '';
             
             // 1. Get recent history to search through (top 200 for more breadth when filtering)
@@ -273,7 +274,7 @@ export default function GrepSearchDialog({ open, onOpenChange, repoPath, onCommi
 
                 <div className="flex-1 flex flex-col min-h-0">
                     <div className="px-6 pt-4">
-                        <Tabs value={searchMode} onValueChange={(v) => setSearchMode(v as any)} className="w-full">
+                        <Tabs value={searchMode} onValueChange={(v) => setSearchMode(v as typeof searchMode)} className="w-full">
                             <TabsList className="grid w-full grid-cols-3 mb-4 bg-muted/50 p-1">
                                 <TabsTrigger value="grep" className="gap-2">
                                     <Search className="h-3 w-3" /> Deep Grep
