@@ -1,6 +1,10 @@
 import '@testing-library/jest-dom';
 import { vi } from 'vitest';
 
+// DiffView loads Monaco in the background; the real package can finish loading after a test
+// environment is torn down, which fails the run.
+vi.mock('monaco-editor', () => ({ default: {}, editor: {}, languages: {} }));
+
 const mockIpcRenderer = {
   on: vi.fn(),
   send: vi.fn(),
