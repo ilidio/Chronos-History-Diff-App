@@ -113,7 +113,7 @@ export default function MilestoneDialog({ open, onOpenChange, repoPath, selected
                         </div>
                         <h3 className="text-xl font-bold mb-2">Milestone Created!</h3>
                         <p className="text-sm text-muted-foreground max-w-xs mb-6">
-                            Your project-wide snapshot has been saved to the Chronos history folder.
+                            Your project-wide snapshot has been saved in the app&apos;s data folder.
                         </p>
                         <Button onClick={handleClose} className="w-full">Awesome</Button>
                     </div>

@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { AlertCircle, ExternalLink, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { getConfig } from '@/lib/electron';
+import { getGitHubRemote, getIssues } from '@/lib/electron';
 import SidebarSection from '@/components/SidebarSection';
 
 interface Issue {
@@ -24,7 +24,7 @@ export default function SidebarIssuesSection({ repoPath }: SidebarIssuesSectionP
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [loaded, setLoaded] = useState(false);
-    const [repoUrl, setRepoUrl] = useState('');
+    const [isGitHub, setIsGitHub] = useState(false);
 
     useEffect(() => {
         if (repoPath) {
@@ -35,37 +35,18 @@ export default function SidebarIssuesSection({ repoPath }: SidebarIssuesSectionP
 
     const loadConfig = async () => {
         try {
-            const config = await getConfig(repoPath);
-            const lines = config.split('\n');
-            const remoteLine = lines.find((l: string) => l.startsWith('remote.origin.url='));
-            if (remoteLine) setRepoUrl(remoteLine.split('=')[1]);
+            setIsGitHub(!!(await getGitHubRemote(repoPath)));
         } catch (e) {
             console.error(e);
         }
     };
 
     const fetchIssues = async () => {
-        if (!repoUrl) return;
+        if (!isGitHub) return;
         setLoading(true);
         setError('');
         try {
-            const cleanUrl = repoUrl.replace('.git', '');
-            const parts = cleanUrl.split(/[/:]/);
-            const repo = parts.pop();
-            const owner = parts.pop();
-            
-            if (!owner || !repo) throw new Error("Could not parse repo URL");
-
-            const config = await getConfig(repoPath);
-            const token = config.split('\n').find((l: string) => l.startsWith('github.token='))?.split('=')[1];
-            const headers: Record<string, string> = { 'Accept': 'application/vnd.github.v3+json' };
-            if (token) headers['Authorization'] = `token ${token}`;
-
-            const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/issues?state=open&sort=updated`, { headers });
-            if (!res.ok) throw new Error("Failed to fetch Issues");
-            const data = await res.json();
-            // Filter out PRs (GitHub API returns PRs as issues too)
-            setIssues(data.filter((i: { pull_request?: unknown }) => !i.pull_request));
+            setIssues(await getIssues<Issue>(repoPath));
             setLoaded(true);
         } catch (e) {
             console.error(e);
@@ -75,7 +56,7 @@ export default function SidebarIssuesSection({ repoPath }: SidebarIssuesSectionP
         }
     };
 
-    if (!repoUrl.includes('github.com')) return null;
+    if (!isGitHub) return null;
 
     return (
         <SidebarSection 

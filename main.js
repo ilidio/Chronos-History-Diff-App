@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, safeStorage } = require('electron');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const glob = require('glob');
 const crypto = require('crypto');
+const store = require('./app-store');
 const {
     getConflictVersions, extractMergeResult, isTrustedDevCertificate,
     checkoutPullRequest, limitForSummary, EDITABLE_GIT_KEYS,
@@ -664,8 +665,28 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('git:config', async (_, repoPath) => {
-      return await runGit(['config', '--list'], repoPath);
+      const config = await runGit(['config', '--list'], repoPath);
+      // A token left in the config by older versions must not reach the renderer.
+      return config.split('\n').filter(line => !line.startsWith('github.token=')).join('\n');
   });
+
+  // GitHub: the token stays in this process.
+  const tokenFile = () => path.join(app.getPath('userData'), 'github-token');
+  const gitHubRemote = async (repoPath) =>
+      store.parseGitHubRemote(await runGit(['config', '--get', 'remote.origin.url'], repoPath).catch(() => ''));
+  const gitHubRequest = async (repoPath, list) => {
+      const remote = await gitHubRemote(repoPath);
+      if (!remote) throw new Error('This project has no GitHub remote');
+      const token = await store.resolveToken({ file: tokenFile(), safeStorage, runGit, repoPath });
+      return list(remote, token);
+  };
+
+  ipcMain.handle('github:remote', async (_, repoPath) => gitHubRemote(repoPath));
+  ipcMain.handle('github:pulls', async (_, repoPath) => gitHubRequest(repoPath, store.listPullRequests));
+  ipcMain.handle('github:issues', async (_, repoPath) => gitHubRequest(repoPath, store.listIssues));
+  ipcMain.handle('github:hasToken', async (_, repoPath) =>
+      !!(await store.resolveToken({ file: tokenFile(), safeStorage, runGit, repoPath })));
+  ipcMain.handle('github:setToken', async (_, token) => store.saveToken(tokenFile(), safeStorage, String(token || '').trim()));
 
   ipcMain.handle('git:checkoutPullRequest', async (_, { repoPath, number }) => {
       return checkoutPullRequest(runGit, repoPath, number);
@@ -689,69 +710,14 @@ app.whenReady().then(async () => {
       return parseCommitLog(output).map(({ id, ...commit }) => ({ hash: id, ...commit }));
   });
 
-  ipcMain.handle('chronos:createMilestone', async (_, { repoPath, name, description, files }) => {
-      try {
-          const historyDir = await findChronosHistoryDir(repoPath);
-          if (!historyDir) throw new Error("Chronos history folder not found");
+  const milestoneDir = (repoPath) => store.milestoneStoreDir(app.getPath('userData'), repoPath);
 
-          // Check every file before anything is written.
-          const root = realPath(repoPath);
-          const selected = files.map(file => {
-              const fullPath = path.resolve(repoPath, file);
-              const real = realPath(fullPath);
-              if (!isInside(root, real)) throw new Error(`File is outside the project: ${file}`);
-              return { fullPath, relPath: path.relative(root, real) };
-          });
-          
-          const milestonesFile = path.join(historyDir, 'milestones.json');
-          const milestoneId = `milestone_${Date.now()}`;
-          const milestoneDir = path.join(historyDir, 'milestones', milestoneId);
-          
-          fs.mkdirSync(milestoneDir, { recursive: true });
-
-          const savedFiles = [];
-          for (const { fullPath, relPath } of selected) {
-              if (fs.existsSync(fullPath)) {
-                  const destPath = path.join(milestoneDir, relPath);
-                  fs.mkdirSync(path.dirname(destPath), { recursive: true });
-                  fs.copyFileSync(fullPath, destPath);
-                  savedFiles.push({ originalPath: relPath, milestonePath: relPath });
-              }
-          }
-
-          const milestone = {
-              id: milestoneId,
-              name,
-              description,
-              timestamp: Date.now(),
-              files: savedFiles
-          };
-
-          let milestones = [];
-          if (fs.existsSync(milestonesFile)) {
-              milestones = JSON.parse(fs.readFileSync(milestonesFile, 'utf8'));
-          }
-          milestones.push(milestone);
-          fs.writeFileSync(milestonesFile, JSON.stringify(milestones, null, 2));
-
-          return milestone;
-      } catch (e) {
-          console.error("Failed to create milestone:", e);
-          throw e;
-      }
+  ipcMain.handle('chronos:createMilestone', async (_, request) => {
+      return store.createMilestone(milestoneDir(request.repoPath), request);
   });
 
   ipcMain.handle('chronos:getMilestones', async (_, repoPath) => {
-      try {
-          const historyDir = await findChronosHistoryDir(repoPath);
-          if (!historyDir) return [];
-          const milestonesFile = path.join(historyDir, 'milestones.json');
-          if (!fs.existsSync(milestonesFile)) return [];
-          return JSON.parse(fs.readFileSync(milestonesFile, 'utf8'));
-      } catch (e) {
-          console.error("Failed to get milestones:", e);
-          return [];
-      }
+      return store.listMilestones(milestoneDir(repoPath), await findChronosHistoryDir(repoPath));
   });
 
   ipcMain.handle('git:getConflictVersions', async (_, { repoPath, filePath }) => {

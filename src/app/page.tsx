@@ -674,8 +674,7 @@ export default function Home() {
     const request = ++diffRequestRef.current;
     setLoading(true);
     try {
-        const copy = `.history/milestones/${milestone.id}/${file.milestonePath.replace(/\\/g, '/')}`;
-        const result = await loadDiff(repoPath, absolute, copy, null, file.originalPath, null);
+        const result = await loadDiff(repoPath, absolute, file.storedPath, null, file.originalPath, null);
         if (request === diffRequestRef.current) showDiff(result, result.isImage ? null : absolute);
     } catch (e) {
         if (request === diffRequestRef.current) setError("Failed to open milestone file: " + errorMessage(e));
