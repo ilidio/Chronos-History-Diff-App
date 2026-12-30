@@ -31,6 +31,58 @@ function toPipeLines(output) {
         .join('\n');
 }
 
+// ---- history of a selection
+
+/** Commits of a `git log -L` output, with the paths and the lines of the block on each side. */
+function parseLineLog(output) {
+    const commits = [];
+    let commit = null;
+    const filePath = (line) => {
+        let name = line.slice(4).replace(/\t$/, '');
+        if (name.startsWith('"')) {
+            try { name = JSON.parse(name); } catch {}
+        }
+        return name === '/dev/null' ? undefined : name.slice(2);
+    };
+    const extend = (range, start, count) => {
+        // Git gives the line before an empty side, and the first line of any other.
+        const from = count ? start - 1 : start;
+        return range ? { start: Math.min(range.start, from), end: Math.max(range.end, from + count) } : { start: from, end: from + count };
+    };
+
+    for (const line of output.split('\n')) {
+        if (line.startsWith(COMMIT_MARK)) {
+            const [, id, author, date, ...message] = line.split(FIELD);
+            commit = { id, author, date, message: message.join(FIELD) };
+            commits.push(commit);
+        } else if (commit) {
+            const hunk = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+            if (hunk) {
+                const [start, count, newStart, newCount] = hunk.slice(1).map((n = '1') => Number(n));
+                commit.parentBlock = extend(commit.parentBlock, start, count);
+                commit.block = extend(commit.block, newStart, newCount);
+            } else if (!commit.block) {
+                // Only before the first hunk: a removed line can also start with `--- `.
+                if (line.startsWith('--- ')) commit.oldPath = filePath(line);
+                if (line.startsWith('+++ ')) commit.newPath = filePath(line);
+            }
+        }
+    }
+    return commits;
+}
+
+/** Commits that changed the given lines of `filePath` (from the repository root) at `ref`. */
+async function selectionCommits(runGit, { repoPath, ref, filePath, startLine, endLine }) {
+    if (!ref || ref.startsWith('-')) throw new Error(`Invalid Git revision: ${ref}`);
+    // `-L` takes the path from the current folder, which can be inside the repository.
+    const root = await runGit(['rev-parse', '--show-toplevel'], repoPath);
+    const output = await runGit([
+        '-c', 'core.quotePath=false', 'log', '--no-color', '--src-prefix=a/', '--dst-prefix=b/',
+        '-L', `${Number(startLine)},${Number(endLine)}:${filePath}`, PRETTY_COMMIT, '--date=iso', ref, '--',
+    ], root, { trim: false });
+    return parseLineLog(output);
+}
+
 // ---- paths
 function isInside(root, target) {
     const relative = path.relative(root, target);
@@ -319,7 +371,7 @@ async function checkoutPullRequest(runGit, repoPath, number) {
 module.exports = {
     EDITABLE_GIT_KEYS, limitForSummary, checkoutPullRequest,
     getConflictVersions, extractMergeResult, isTrustedDevCertificate,
-    PRETTY_COMMIT, parseCommitLog, toPipeLines,
+    PRETTY_COMMIT, parseCommitLog, toPipeLines, parseLineLog, selectionCommits,
     isInside, realPath, isWritablePath, isPathExcluded,
     buildSearchIndex, serializeIndex, deserializeIndex, queryIndex,
     DEFAULT_MODELS, buildAiRequest, requestAi, extractText, imageMimeType,

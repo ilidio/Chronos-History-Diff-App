@@ -29,6 +29,16 @@ interface Snapshot {
     label?: string;
 }
 
+/** Lines selected in one side of the diff (1-based, inclusive), numbered as in the whole file. */
+export interface DiffSelection {
+    side: 'original' | 'modified';
+    startLine: number;
+    endLine: number;
+    searchText?: string;
+    triggerSearch?: boolean;
+    triggerCompare?: boolean;
+}
+
 interface DiffViewProps {
   original: string;
   modified: string;
@@ -43,8 +53,10 @@ interface DiffViewProps {
   id?: string; // Unique ID for model paths
   revision?: number; // Changes on every load, to discard unsaved edits of the previous one
   onChange?: (value: string | undefined) => void;
-  onSelectionChange?: (range: { startLine: number, endLine: number, triggerSearch?: boolean, searchText?: string, triggerCompare?: boolean } | null) => void;
+  onSelectionChange?: (range: DiffSelection | null) => void;
   readOnly?: boolean;
+  /** Lines hidden above each side, when only a part of the file is shown. */
+  lineOffsets?: { original: number, modified: number };
   
   // Time Machine Slider Props
   sliderProps?: {
@@ -72,6 +84,7 @@ export default function DiffView({
     onChange,
     onSelectionChange,
     readOnly = false,
+    lineOffsets,
     sliderProps
 }: DiffViewProps) {
   const [mounted, setMounted] = useState(false);
@@ -87,8 +100,8 @@ export default function DiffView({
   const modelsRef = useRef<{ original: MonacoEditor.ITextModel, modified: MonacoEditor.ITextModel } | null>(null);
   const shouldScrollRef = useRef<boolean>(false);
   // Monaco keeps the first `onMount` callback, so it must read current values through a ref.
-  const latestRef = useRef({ original, modified, readOnly, onChange });
-  latestRef.current = { original, modified, readOnly, onChange };
+  const latestRef = useRef({ original, modified, readOnly, onChange, onSelectionChange, lineOffsets });
+  latestRef.current = { original, modified, readOnly, onChange, onSelectionChange, lineOffsets };
 
   const handleSummarize = async () => {
     if (!original && !modified) return;
@@ -260,26 +273,28 @@ export default function DiffView({
     });
 
     // Listen for selection changes in both editors
-    const handleSelection = () => {
-        if (!onSelectionChange || !editorRef.current) return;
+    const selectionOf = (ed: MonacoEditor.ICodeEditor, side: DiffSelection['side']): DiffSelection | null => {
+        const selection = ed.getSelection();
+        if (!selection || selection.isEmpty()) return null;
+        const { startLineNumber, endLineNumber, endColumn } = selection;
+        const offset = latestRef.current.lineOffsets?.[side] ?? 0;
+        // A selection that ends before the first character of a line does not include that line.
+        const lastLine = endColumn === 1 && endLineNumber > startLineNumber ? endLineNumber - 1 : endLineNumber;
+        return { side, startLine: startLineNumber + offset, endLine: lastLine + offset };
+    };
+    const handleSelection = (ed: MonacoEditor.ICodeEditor, side: DiffSelection['side']) => {
+        if (!editorRef.current) return;
         
         // Safety check to ensure models are still attached
         const models = editorRef.current.getModel();
         if (!models || !models.original || !models.modified) return;
 
-        const selection = editor.getModifiedEditor().getSelection() || editor.getOriginalEditor().getSelection();
-        if (selection && !selection.isEmpty()) {
-            onSelectionChange({
-                startLine: selection.startLineNumber,
-                endLine: selection.endLineNumber
-            });
-        } else {
-            onSelectionChange(null);
-        }
+        latestRef.current.onSelectionChange?.(selectionOf(ed, side));
     };
 
-    editor.getModifiedEditor().onDidChangeCursorSelection(handleSelection);
-    editor.getOriginalEditor().onDidChangeCursorSelection(handleSelection);
+    for (const [ed, side] of [[editor.getModifiedEditor(), 'modified'], [editor.getOriginalEditor(), 'original']] as const) {
+        ed.onDidChangeCursorSelection(() => handleSelection(ed, side));
+    }
 
     // Auto-scroll to first change when diff is updated
     editor.onDidUpdateDiff(() => {
@@ -301,6 +316,7 @@ export default function DiffView({
 
     // Add Context Menu Actions
     const addActions = (ed: MonacoEditor.IStandaloneCodeEditor, isOriginal = false) => {
+        const side = isOriginal ? 'original' : 'modified';
         if (isOriginal) {
             ed.addAction({
                 id: 'chronos-restore-line',
@@ -335,16 +351,9 @@ export default function DiffView({
             contextMenuGroupId: 'navigation',
             contextMenuOrder: 1,
             run: () => {
-                const selection = ed.getSelection();
-                if (selection && !selection.isEmpty()) {
-                    if (onSelectionChange) {
-                        onSelectionChange({
-                            startLine: selection.startLineNumber,
-                            endLine: selection.endLineNumber,
-                            triggerSearch: true // Signal to page.tsx to auto-trigger
-                        });
-                    }
-                }
+                const selection = selectionOf(ed, side);
+                // Signal to page.tsx to auto-trigger
+                if (selection) latestRef.current.onSelectionChange?.({ ...selection, triggerSearch: true });
             }
         });
 
@@ -354,17 +363,10 @@ export default function DiffView({
             contextMenuGroupId: 'navigation',
             contextMenuOrder: 2,
             run: () => {
-                const model = ed.getModel()!;
-                const selection = ed.getSelection()!;
-                const text = model.getValueInRange(selection);
-                if (text && onSelectionChange) {
-                    onSelectionChange({
-                        startLine: selection.startLineNumber,
-                        endLine: selection.endLineNumber,
-                        searchText: text,
-                        triggerSearch: true
-                    });
-                }
+                const selection = selectionOf(ed, side);
+                if (!selection) return;
+                const searchText = ed.getModel()!.getValueInRange(ed.getSelection()!);
+                latestRef.current.onSelectionChange?.({ ...selection, searchText, triggerSearch: true });
             }
         });
 
@@ -374,23 +376,26 @@ export default function DiffView({
             contextMenuGroupId: 'navigation',
             contextMenuOrder: 3,
             run: () => {
-                const selection = ed.getSelection();
-                if (selection && !selection.isEmpty()) {
-                    if (onSelectionChange) {
-                        onSelectionChange({
-                            startLine: selection.startLineNumber,
-                            endLine: selection.endLineNumber,
-                            triggerCompare: true
-                        });
-                    }
-                }
+                const selection = selectionOf(ed, side);
+                if (selection) latestRef.current.onSelectionChange?.({ ...selection, triggerCompare: true });
             }
         });
     };
 
     addActions(editor.getModifiedEditor() as MonacoEditor.IStandaloneCodeEditor, false);
     addActions(editor.getOriginalEditor() as MonacoEditor.IStandaloneCodeEditor, true);
+    applyLineNumbers();
   };
+
+  // Set on each editor, not in the shared options: the two sides can start at different lines.
+  const applyLineNumbers = () => {
+    const editor = editorRef.current;
+    if (!editor?.getOriginalEditor) return;
+    const numbersFrom = (offset = 0) => ({ lineNumbers: (line: number) => String(line + offset) });
+    editor.getOriginalEditor().updateOptions(numbersFrom(lineOffsets?.original));
+    editor.getModifiedEditor().updateOptions(numbersFrom(lineOffsets?.modified));
+  };
+  useEffect(applyLineNumbers, [lineOffsets?.original, lineOffsets?.modified]);
 
   // Keep the blame rows next to their lines while the editor scrolls or realigns.
   useEffect(() => {
@@ -472,15 +477,18 @@ export default function DiffView({
         {/* Floating AI & Blame Triggers */}
         <div className="absolute top-4 left-2 right-10 z-10 flex flex-col items-end gap-2 pointer-events-none [&>*]:pointer-events-auto">
             <div className="flex flex-wrap justify-end gap-2 max-w-full">
-                <Button 
-                    size="sm" 
-                    variant="outline"
-                    className={`h-9 px-3 gap-2 shadow-lg rounded-full border bg-background/90 hover:bg-background ${showBlame ? 'border-primary text-primary' : ''}`}
-                    onClick={handleToggleBlame}
-                >
-                    {blameLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
-                    Blame
-                </Button>
+                {/* Blame works on the lines of the whole file */}
+                {!lineOffsets && (
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        className={`h-9 px-3 gap-2 shadow-lg rounded-full border bg-background/90 hover:bg-background ${showBlame ? 'border-primary text-primary' : ''}`}
+                        onClick={handleToggleBlame}
+                    >
+                        {blameLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCheck className="h-4 w-4" />}
+                        Blame
+                    </Button>
+                )}
                 <Button 
                     size="sm" 
                     variant="outline"
@@ -577,7 +585,6 @@ export default function DiffView({
                         fixedOverflowWidgets: true,
                         renderOverviewRuler: false,
                         folding: true,
-                        lineNumbers: 'on',
                         glyphMargin: true,
                         useInlineViewWhenSpaceIsLimited: false
                     }}

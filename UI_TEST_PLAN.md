@@ -47,6 +47,7 @@ O renderer fala com o main process através de `window.electron` (ver `src/lib/e
 | 3.4 | Grafo interativo (`InteractiveHistoryGraph`) | Nós/arestas renderizam; hover e clique selecionam snapshot |
 | 3.5 | Time Machine slider (`TimeMachineSlider`) | Arrastar percorre versões; conteúdo do diff acompanha |
 | 3.6 | Histórico vazio | Estado vazio explicativo, sem erro |
+| 3.7 | Histórico da seleção | Lista só os commits e snapshots em que as linhas mudaram, com linhas por commitar, renomeações, painel esquerdo e projetos sem Git; o diff mostra só o bloco e "Show Whole File" mostra o ficheiro |
 
 ## 4. Diff & Merge (Monaco)
 

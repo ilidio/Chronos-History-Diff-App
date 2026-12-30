@@ -17,6 +17,7 @@ interface Snapshot {
 
 interface ChronosHistoryListProps {
   snapshots: Snapshot[];
+  emptyMessage?: string;
   selectedSnapshotId: string | null;
   pinnedId: string | null;
   onSnapshotClick: (snapshot: Snapshot) => void;
@@ -40,11 +41,11 @@ const formatDate = (timestamp: number) => {
     });
 };
 
-export default function ChronosHistoryList({ snapshots, selectedSnapshotId, pinnedId, onSnapshotClick, onPinClick }: ChronosHistoryListProps) {
+export default function ChronosHistoryList({ snapshots, emptyMessage = 'No history found for this file.', selectedSnapshotId, pinnedId, onSnapshotClick, onPinClick }: ChronosHistoryListProps) {
   if (snapshots.length === 0) {
     return (
       <div className="p-4 text-center text-muted-foreground text-xs italic">
-        No history found for this file.
+        {emptyMessage}
       </div>
     );
   }

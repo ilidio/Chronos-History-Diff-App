@@ -20,7 +20,7 @@ ChronosHistoryDiff is built for flexibility. It can function perfectly as a **st
     *   **AI Merge Conflict Resolver**: AI-powered 3-way merge resolution to intelligently fix complex code conflicts.
     *   **AI Diff Summaries**: Generate a natural-language summary of any diff, with context and output-language options.
     *   **Editable Diff**: Make changes directly within the diff view and save them back to the working file.
-    *   **Selection-based History**: Filter history to show changes relevant to a selected line range or search term.
+    *   **Selection-based History**: Filter Git and local history to the versions where the selected lines, or a search term, changed.
     *   **Time Machine Slider**: Scrub chronologically through every historical version of a file.
     *   **Interactive History Graph**: Visual branch/commit graph for navigating your project's timeline.
 *   **📂 File Explorer & Smart Navigation**:

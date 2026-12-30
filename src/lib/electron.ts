@@ -2,8 +2,8 @@
 // This file is a bridge to Electron's ipcRenderer for main process communications.
 
 import type {
-    BlameEntry, BranchInfo, DailyCommit, DiffResult, ElectronWindow, HistoryIndex,
-    IpcBridge, LogCommit, Milestone, SearchResult, Snapshot,
+    BlameEntry, BranchInfo, Commit, DailyCommit, DiffResult, ElectronWindow, HistoryIndex,
+    IpcBridge, LineRange, LogCommit, Milestone, SearchResult, Snapshot,
 } from './types';
 
 /**
@@ -305,12 +305,17 @@ export async function summarizeDiff(original: string, modified: string, apiKey: 
     return safeInvoke<string>('ai:summarizeDiff', { original, modified, apiKey, context, ...aiSettings(model, language) });
 }
 
-export async function getSelectionHistory(repoPath: string, filePath: string, startLine: number, endLine: number): Promise<string> {
-    return safeInvoke<string>('git:selectionHistory', { repoPath, filePath, startLine, endLine });
+/** Commits that changed `block`, a place in `filePath` (from the repository root) at `ref`. */
+export async function getSelectionCommits(repoPath: string, ref: string, filePath: string, block: LineRange): Promise<Commit[]> {
+    return (await safeInvoke<Commit[]>('git:selectionHistory', { repoPath, ref, filePath, startLine: block.start + 1, endLine: block.end })) || [];
 }
 
-export async function getSearchHistory(repoPath: string, filePath: string, searchText: string): Promise<string> {
-    return safeInvoke<string>('git:searchHistory', { repoPath, filePath, searchText });
+export async function getSearchHistory(repoPath: string, filePath: string, searchText: string): Promise<Commit[]> {
+    const output = await safeInvoke<string>('git:searchHistory', { repoPath, filePath, searchText });
+    return (output || '').split('\n').filter(line => line.includes('|')).map(line => {
+        const [id, author, date, message] = line.split('|');
+        return { id, author, date, message };
+    });
 }
 
 export async function grepHistory(repoPath: string, pattern: string, user?: string, since?: string, until?: string): Promise<SearchResult[]> {

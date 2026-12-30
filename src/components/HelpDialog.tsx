@@ -135,7 +135,7 @@ export default function HelpDialog({ open, onOpenChange }: HelpDialogProps) {
                                             <div className="p-5 rounded-xl bg-muted/20 border border-muted-foreground/10">
                                                 <div className="text-sm font-bold mb-2">Selection History</div>
                                                 <p className="text-xs text-muted-foreground leading-relaxed">
-                                                    Select a range of lines in the diff view to filter the history timeline to show only relevant changes. You can also search for a specific term within your selection.
+                                                    Select lines on either side of the diff to list only the commits and snapshots where they changed. Each version then shows just those lines; use Show Whole File to see the rest. You can also search the history for the selected text.
                                                 </p>
                                             </div>
                                         </div>
