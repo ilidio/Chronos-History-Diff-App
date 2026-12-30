@@ -17,9 +17,12 @@ ChronosHistoryDiff is built for flexibility. It can function perfectly as a **st
     *   **Side-by-Side** Diff Views with syntax highlighting, powered by Monaco Editor.
     *   **"Blame" with a Twist**: A dedicated sidebar showing both Git authors and the local Chronos snapshot that last touched each line.
     *   **Line-Level "Time Travel" Restore**: Right-click any line in the history view to instantly restore it to your working copy.
-    *   **AI Merge Conflict Resolver**: Gemini-powered 3-way merge resolution to intelligently fix complex code conflicts.
+    *   **AI Merge Conflict Resolver**: AI-powered 3-way merge resolution to intelligently fix complex code conflicts.
+    *   **AI Diff Summaries**: Generate a natural-language summary of any diff, with context and output-language options.
     *   **Editable Diff**: Make changes directly within the diff view and save them back to the working file.
     *   **Selection-based History**: Filter history to show changes relevant to a selected line range or search term.
+    *   **Time Machine Slider**: Scrub chronologically through every historical version of a file.
+    *   **Interactive History Graph**: Visual branch/commit graph for navigating your project's timeline.
 *   **📂 File Explorer & Smart Navigation**:
     *   **Visual History Heatmap**: Color-coded "heat" indicators in the explorer showing which files are changing most frequently.
     *   **Open Recent Files**: Persistent access to your 10 most recently opened files with automatic project switching.
@@ -30,9 +33,15 @@ ChronosHistoryDiff is built for flexibility. It can function perfectly as a **st
     *   **Shareable Diff Reports**: Export any comparison as a standalone, interactive HTML file with syntax highlighting and line filtering.
     *   **External Tool Integration**: Launch your favorite specialized diff tools (Beyond Compare, VS Code, Meld, etc.) directly from Chronos.
     *   **Daily Progress Briefing**: Generate an AI-powered summary of your daily work based on Git commits.
+*   **🐙 GitHub Integration**:
+    *   **Pull Requests Sidebar**: List open PRs with CI/check status and one-click branch checkout, using a stored GitHub token.
+    *   **Issues Sidebar**: Browse repository issues with their state and open them on GitHub.
+*   **🔧 Git Operations**:
+    *   **Clone Repositories**: Clone a remote repository into a chosen destination.
+    *   **Branch & Status Tools**: View status, log, and branches, and read/write Git config.
 *   **⚙️ Advanced Control**:
     *   **Milestone Creation**: Group related file snapshots into named milestones for easy reference.
-    *   **Customizable Settings**: Adjust font size, whitespace handling, and AI providers.
+    *   **Customizable Settings**: Adjust font size, whitespace handling, AI provider/model, and history excludes.
     *   **🌓 Theming**: Toggle between light and dark modes for comfortable viewing.
 
 ## 🛠️ Development
@@ -82,7 +91,7 @@ sudo xcodebuild -license
 *   **UI Library**: [React](https://react.dev/) + [Shadcn/UI](https://ui.shadcn.com/)
 *   **Styling**: [Tailwind CSS](https://tailwindcss.com/)
 *   **Editor**: [Monaco Editor](https://microsoft.github.io/monaco-editor/)
-*   **AI Engine**: [Google Gemini API](https://ai.google.dev/)
+*   **AI Engine**: [Google Gemini API](https://ai.google.dev/) (default model `gemini-3-flash-preview`) or OpenAI
 
 ## 📄 License
 
