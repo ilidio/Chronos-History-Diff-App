@@ -1,5 +1,11 @@
 /** Shapes that cross the IPC boundary, shared by the renderer. */
 
+/** Lines of a file: 0-based, `end` excluded. */
+export interface LineRange {
+    start: number;
+    end: number;
+}
+
 export interface Snapshot {
     id: string;
     timestamp: number;
@@ -8,7 +14,8 @@ export interface Snapshot {
     storagePath?: string;
     label?: string;
     description?: string;
-    relevantRange?: { start: number; end: number };
+    /** Place of the selected lines in this version, in a selection history. */
+    block?: LineRange;
     linesAdded?: number;
     linesDeleted?: number;
     pinned?: boolean;
@@ -25,6 +32,9 @@ export interface Commit {
     message: string;
     oldPath?: string;
     newPath?: string;
+    /** Place of the selected lines in this commit and before it, in a selection history. */
+    block?: LineRange;
+    parentBlock?: LineRange;
 }
 
 /** A commit parsed from `git log -p`. */

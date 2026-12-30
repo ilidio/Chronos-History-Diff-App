@@ -10,7 +10,7 @@ Inventory below is derived from the actual IPC handlers in `main.js`, the wrappe
 - **Diff details with patches** — `git log -p --follow` patch extraction and per-commit diff details (`git:diffDetails`, `git:show`, `git:showBinary`).
 - **Compare arbitrary files / revisions** — pick two files or revisions to compare (`git:compareFiles`, `CompareFilesDialog`).
 - **Blame sidebar ("blame with a twist")** — porcelain Git blame parser showing the Git author *and* the Chronos snapshot that last touched each line (`git:blame`, `BlameSidebar`).
-- **Selection-based history** — `git log -L` history scoped to a selected line range (`git:selectionHistory`).
+- **Selection-based history** — commits and Chronos snapshots where the selected lines changed, starting from the version on screen and following the block by its content (`src/lib/selectionHistory.ts`, `git:selectionHistory`). The diff shows only the block, with an option to show the whole file.
 - **Time Machine slider** — scrub through historical versions of a file chronologically (`TimeMachineSlider`).
 - **Line-level restore** — right-click a line in the history view to restore it into the working copy.
 

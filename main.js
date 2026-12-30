@@ -8,7 +8,7 @@ const store = require('./app-store');
 const {
     getConflictVersions, extractMergeResult, isTrustedDevCertificate,
     checkoutPullRequest, limitForSummary, EDITABLE_GIT_KEYS,
-    PRETTY_COMMIT, parseCommitLog, toPipeLines,
+    PRETTY_COMMIT, parseCommitLog, toPipeLines, selectionCommits,
     isInside, realPath, isWritablePath, isPathExcluded,
     buildSearchIndex, serializeIndex, deserializeIndex, queryIndex,
     requestAi, extractText, imageMimeType,
@@ -833,11 +833,7 @@ Summary:`;
       }
   });
 
-  ipcMain.handle('git:selectionHistory', async (_, { repoPath, filePath, startLine, endLine }) => {
-      // git log -L <start>,<end>:<file>
-      const output = await runGit(['log', '-L', `${startLine},${endLine}:${filePath}`, PRETTY_COMMIT, '--date=iso'], repoPath);
-      return toPipeLines(output);
-  });
+  ipcMain.handle('git:selectionHistory', async (_, request) => selectionCommits(runGit, request));
 
   ipcMain.handle('git:searchHistory', async (_, { repoPath, filePath, searchText }) => {
       // git log -S "text" <file>

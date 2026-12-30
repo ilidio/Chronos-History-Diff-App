@@ -14,8 +14,6 @@ import {
   compareFiles,
   writeFile,
   getFileHistory,
-  getSelectionHistory,
-  getSearchHistory,
   getConflictVersions,
   getRepoStatus,
   addToRecentFile,
@@ -23,11 +21,12 @@ import {
   getFileDataUrl,
 } from '@/lib/electron';
 import { getLanguageFromPath, resolveInRepo } from '@/lib/utils';
-import { errorMessage, type Commit, type ElectronWindow, type SearchResult, type Snapshot } from '@/lib/types';
+import { linesOf, loadSelectionHistory, loadTextHistory, mapRange, type DiffSide } from '@/lib/selectionHistory';
+import { errorMessage, type Commit, type ElectronWindow, type LineRange, type SearchResult, type Snapshot } from '@/lib/types';
 import ExplorerTree, { FileEntry } from '@/components/ExplorerTree';
 import ChronosHistoryList from '@/components/ChronosHistoryList';
 import InteractiveHistoryGraph from '@/components/InteractiveHistoryGraph';
-import DiffView from '@/components/DiffView'; 
+import DiffView, { type DiffSelection } from '@/components/DiffView';
 import SettingsDialog from '@/components/SettingsDialog';
 import CompareFilesDialog from '@/components/CompareFilesDialog';
 import DailyBriefDialog from '@/components/DailyBriefDialog';
@@ -62,6 +61,25 @@ interface DiffData {
   isImage?: boolean;
   savePath: string | null; // Working file shown on the right side; null when it is historical
   revision: number;
+  sides: { original: DiffSide, modified: DiffSide };
+  /** Place of the selected lines on each side, when opened from a selection history. */
+  block?: { original: LineRange, modified: LineRange };
+}
+
+/** The block is known in one version of the file; it is found by its content in the other. */
+function blockInBoth(result: { original: string, modified: string }, known: { original?: LineRange, modified?: LineRange }): DiffData['block'] {
+  const { original, modified } = known;
+  if (original) return { original, modified: modified ?? mapRange(result.original, result.modified, original) };
+  if (modified) return { original: mapRange(result.modified, result.original, modified), modified };
+}
+
+const timeOf = (commit: Commit) => new Date(commit.date).getTime();
+
+/** Path relative to the project, with forward slashes. */
+function relativeTo(repoPath: string, filePath: string) {
+  const path = filePath.replace(/\\/g, '/');
+  const root = repoPath.replace(/\\/g, '/');
+  return path.toLowerCase().startsWith(root.toLowerCase()) ? path.substring(root.length).replace(/^\//, '') : path;
 }
 
 export default function Home() {
@@ -104,8 +122,9 @@ export default function Home() {
   const [milestoneListOpen, setMilestoneListOpen] = useState(false);
   const [appVersion, setAppVersion] = useState('N/A');
   const [historyMode, setHistoryMode] = useState<'local' | 'git' | 'graph'>('local');
-  const [pinnedVersion, setPinnedVersion] = useState<{ type: 'local' | 'git', id: string, label: string, ref: string } | null>(null);
-  const [selectedRange, setSelectedRange] = useState<{ startLine: number, endLine: number, searchText?: string } | null>(null);
+  const [pinnedVersion, setPinnedVersion] = useState<{ type: 'local' | 'git', id: string, label: string, ref: string, timestamp: number } | null>(null);
+  const [selectedRange, setSelectedRange] = useState<DiffSelection | null>(null);
+  const [showWholeFile, setShowWholeFile] = useState(false);
   const [isFilteringBySelection, setIsFilteringBySelection] = useState(false);
   const [selectionGitHistory, setSelectionGitHistory] = useState<Commit[]>([]);
   const [selectionLocalHistory, setSelectionLocalHistory] = useState<Snapshot[]>([]);
@@ -113,6 +132,7 @@ export default function Home() {
   // Each new request makes the previous ones stale, so late answers are ignored.
   const diffRequestRef = useRef(0);
   const historyRequestRef = useRef(0);
+  const selectionRequestRef = useRef(0);
 
   const showDiff = (result: Omit<DiffData, 'savePath' | 'revision'>, savePath: string | null) => {
     setDiffData({ ...result, savePath, revision: diffRequestRef.current });
@@ -210,6 +230,7 @@ export default function Home() {
     console.log("Opening folder:", path);
     diffRequestRef.current++;
     historyRequestRef.current++;
+    selectionRequestRef.current++;
     setLoading(true);
     setRepoPath(path);
     repoPathRef.current = path; // Update ref immediately
@@ -353,6 +374,7 @@ export default function Home() {
     if (!confirmDiscard()) return false;
     diffRequestRef.current++;
     const request = ++historyRequestRef.current;
+    selectionRequestRef.current++;
     setLoading(false);
     setSelectedFile(path);
     setSelectedSnapshot(null);
@@ -396,6 +418,13 @@ export default function Home() {
     return true;
   };
 
+  const workingSide = (path: string): DiffSide => ({ ref: null, path, until: Infinity });
+  const pinnedSide = (path: string): DiffSide => ({
+    ref: pinnedVersion?.type === 'git' ? pinnedVersion.ref : null,
+    path,
+    until: pinnedVersion?.timestamp ?? Infinity,
+  });
+
   const onSnapshotClick = async (snapshot: Snapshot, filePathOverride?: string) => {
     if (!confirmDiscard()) return;
     const request = ++diffRequestRef.current;
@@ -432,6 +461,8 @@ export default function Home() {
            snapshotRef = `.history/${storageRef}`;
        }
        
+       const snapshotSide: DiffSide = { ref: null, path: relativePath, until: snapshot.timestamp };
+
        if (pinnedVersion) {
            console.log(`Comparing Pin: ${pinnedVersion.ref} VS Snapshot: ${snapshotRef}`);
            const result = await loadDiff(
@@ -440,7 +471,11 @@ export default function Home() {
                pinnedVersion.type === 'git' ? pinnedVersion.ref : null,
                snapshotRef, null
            );
-           if (request === diffRequestRef.current) showDiff(result, null);
+           if (request === diffRequestRef.current) showDiff({
+               ...result,
+               sides: { original: pinnedSide(relativePath), modified: snapshotSide },
+               block: blockInBoth(result, { modified: snapshot.block }),
+           }, null);
        } else {
            console.log(`Comparing Snapshot: ${snapshotRef} VS Working: ${relativePath}`);
            const result = await loadDiff(
@@ -448,7 +483,11 @@ export default function Home() {
                snapshotRef, null,
                relativePath, null
            );
-           if (request === diffRequestRef.current) showDiff(result, resolveInRepo(repoPath, targetFile));
+           if (request === diffRequestRef.current) showDiff({
+               ...result,
+               sides: { original: snapshotSide, modified: workingSide(relativePath) },
+               block: blockInBoth(result, { original: snapshot.block }),
+           }, resolveInRepo(repoPath, targetFile));
        }
     } catch (e) {
         console.error("Diff Error:", e);
@@ -488,6 +527,7 @@ export default function Home() {
 
        const useOldPath = commit.oldPath || relativePath;
        const useNewPath = commit.newPath || relativePath;
+       const commitSide: DiffSide = { ref: commit.id, path: useNewPath, until: timeOf(commit) };
 
        if (pinnedVersion) {
            console.log(`Comparing Pin: ${pinnedVersion.ref} VS Git Commit: ${commit.id} at path ${useNewPath}`);
@@ -497,7 +537,11 @@ export default function Home() {
                pinnedVersion.type === 'git' ? pinnedVersion.ref : null,
                useNewPath, commit.id
            );
-           if (request === diffRequestRef.current) showDiff(result, null);
+           if (request === diffRequestRef.current) showDiff({
+               ...result,
+               sides: { original: pinnedSide(relativePath), modified: commitSide },
+               block: blockInBoth(result, { modified: commit.block }),
+           }, null);
        } else {
            // Default: Compare commit with its parent (Commit N vs Commit N-1)
            console.log(`Comparing Git Commit: ${commit.id} (at ${useNewPath}) VS its Parent (at ${useOldPath})`);
@@ -506,7 +550,11 @@ export default function Home() {
                useOldPath, `${commit.id}~1`,
                useNewPath, commit.id
            );
-           if (request === diffRequestRef.current) showDiff(result, null);
+           if (request === diffRequestRef.current) showDiff({
+               ...result,
+               sides: { original: { ref: `${commit.id}~1`, path: useOldPath, until: timeOf(commit) - 1 }, modified: commitSide },
+               block: blockInBoth(result, { original: commit.parentBlock, modified: commit.block }),
+           }, null);
        }
     } catch (e) {
         console.error("Git Diff Error:", e);
@@ -529,8 +577,13 @@ export default function Home() {
         if (normSelected.startsWith(normRepo)) {
             relativePath = relativePath.substring(normRepo.length).replace(/^\//, '');
         }
-        const result = await loadDiff(repoPath, selectedFile, relativePath, commit.id, relativePath, null);
-        if (request === diffRequestRef.current) showDiff(result, resolveInRepo(repoPath, selectedFile));
+        const commitPath = commit.newPath || relativePath;
+        const result = await loadDiff(repoPath, selectedFile, commitPath, commit.id, relativePath, null);
+        if (request === diffRequestRef.current) showDiff({
+            ...result,
+            sides: { original: { ref: commit.id, path: commitPath, until: timeOf(commit) }, modified: workingSide(relativePath) },
+            block: blockInBoth(result, { original: commit.block }),
+        }, resolveInRepo(repoPath, selectedFile));
     } catch (e) {
         if (request === diffRequestRef.current) setError(errorMessage(e));
     } finally {
@@ -545,7 +598,11 @@ export default function Home() {
     setIsSaving(true);
     try {
         await writeFile(target, modifiedContent);
-        setDiffData(current => current?.savePath === target ? { ...current, modified: modifiedContent } : current);
+        setDiffData(current => current?.savePath === target ? {
+            ...current,
+            modified: modifiedContent,
+            block: current.block && { ...current.block, modified: mapRange(current.modified, modifiedContent, current.block.modified) },
+        } : current);
     } catch (e) {
         console.error("Save Error:", e);
         setError("Failed to save file: " + errorMessage(e));
@@ -566,7 +623,8 @@ export default function Home() {
             type: 'local',
             id: snapshot.id,
             label: snapshot.label || 'Snapshot',
-            ref: storageRef
+            ref: storageRef,
+            timestamp: snapshot.timestamp
         });
     }
   };
@@ -579,7 +637,8 @@ export default function Home() {
             type: 'git',
             id: commit.id,
             label: commit.id.substring(0, 7),
-            ref: commit.id
+            ref: commit.id,
+            timestamp: timeOf(commit)
         });
     }
   };
@@ -614,57 +673,37 @@ export default function Home() {
       }
   };
 
-  const handleSelectionHistory = async (rangeOverride?: { startLine: number, endLine: number, searchText?: string }) => {
-    const targetRange = rangeOverride || selectedRange;
-    if (!targetRange || !selectedFile || !repoPath) return;
-    
+  const handleSelectionHistory = async (selection: DiffSelection | null = selectedRange) => {
+    if (!selection || !selectedFile || !repoPath || !diffData) return;
+
+    const request = ++selectionRequestRef.current;
+    const isCurrent = () => request === selectionRequestRef.current;
+    const { side, startLine, endLine, searchText } = selection;
+    const source = {
+        repoPath,
+        filePath: relativeTo(repoPath, selectedFile),
+        snapshots: fileHistory,
+        commits: gitHistory,
+    };
+    // The text on screen, with any unsaved edits: the line numbers belong to it.
+    const text = side === 'modified' ? modifiedContent ?? diffData.modified : diffData.original;
+
     setLoading(true);
-    setIsFilteringBySelection(true);
     try {
-        let relativePath = selectedFile;
-        if (selectedFile.startsWith(repoPath)) {
-            relativePath = selectedFile.substring(repoPath.length);
-            if (relativePath.startsWith('/') || relativePath.startsWith('\\')) {
-                relativePath = relativePath.substring(1);
-            }
-        }
-
-        // 1. Fetch Git Selection History (Line range OR Text search)
-        let gitOutput = "";
-        if (targetRange.searchText) {
-            console.log(`Searching Git History for text: "${targetRange.searchText}"`);
-            gitOutput = await getSearchHistory(repoPath, relativePath, targetRange.searchText);
-        } else {
-            console.log(`Searching Git History for lines: ${targetRange.startLine}-${targetRange.endLine}`);
-            gitOutput = await getSelectionHistory(repoPath, relativePath, targetRange.startLine, targetRange.endLine);
-        }
-
-        const parsedGit = gitOutput.split('\n')
-            .filter((l: string) => l.includes('|'))
-            .map((line: string) => {
-                const [id, author, date, message] = line.split('|');
-                return { id, author, date, message };
-            });
-        setSelectionGitHistory(parsedGit);
-
-        // 2. Filter Local History
-        if (targetRange.searchText) {
-            // For text search in local, we'd ideally read all files and check content.
-            // For now, let's just use the current file history snapshots as a base.
-            setSelectionLocalHistory(fileHistory); 
-        } else {
-            const filteredLocal = fileHistory.filter(s => {
-                if (!s.relevantRange) return true;
-                return (s.relevantRange.start <= targetRange.endLine && s.relevantRange.end >= targetRange.startLine);
-            });
-            setSelectionLocalHistory(filteredLocal);
-        }
-
+        const { commits, snapshots, gitError } = searchText
+            ? await loadTextHistory({ ...source, text: searchText })
+            : await loadSelectionHistory({ ...source, text, side: diffData.sides[side], startLine, endLine });
+        if (!isCurrent()) return;
+        setSelectionGitHistory(commits);
+        setSelectionLocalHistory(snapshots);
+        setIsFilteringBySelection(true);
+        setShowWholeFile(false);
+        if (gitError) setError("Failed to load the Git history of the selection: " + errorMessage(gitError));
     } catch (e) {
         console.error("Selection History Error:", e);
-        setError("Failed to load history for selection: " + errorMessage(e));
+        if (isCurrent()) setError("Failed to load history for selection: " + errorMessage(e));
     } finally {
-        setLoading(false);
+        if (isCurrent()) setLoading(false);
     }
   };
 
@@ -675,7 +714,10 @@ export default function Home() {
     setLoading(true);
     try {
         const result = await loadDiff(repoPath, absolute, file.storedPath, null, file.originalPath, null);
-        if (request === diffRequestRef.current) showDiff(result, result.isImage ? null : absolute);
+        if (request === diffRequestRef.current) showDiff({
+            ...result,
+            sides: { original: { ref: null, path: file.originalPath, until: milestone.timestamp }, modified: workingSide(file.originalPath) },
+        }, result.isImage ? null : absolute);
     } catch (e) {
         if (request === diffRequestRef.current) setError("Failed to open milestone file: " + errorMessage(e));
     } finally {
@@ -684,9 +726,17 @@ export default function Home() {
   };
 
   const clearSelectionFilter = () => {
+    selectionRequestRef.current++;
     setIsFilteringBySelection(false);
     setSelectionGitHistory([]);
     setSelectionLocalHistory([]);
+    setDiffData(current => current && { ...current, block: undefined });
+  };
+
+  // Only the selected lines are shown, read-only, until the whole file is asked for.
+  const block = showWholeFile || diffData?.isImage ? undefined : diffData?.block;
+  const toggleWholeFile = () => {
+    if (confirmDiscard()) setShowWholeFile(!showWholeFile);
   };
 
   const currentVersionId = selectedSnapshot?.id || selectedCommit?.id;
@@ -935,6 +985,12 @@ export default function Home() {
                           </div>
                       )}
                       
+                      {diffData?.block && !diffData.isImage && (
+                          <Button variant="outline" size="sm" className="h-8" onClick={toggleWholeFile}>
+                              {block ? 'Show Whole File' : 'Show Selection Only'}
+                          </Button>
+                      )}
+
                       {diffData?.savePath && modifiedContent !== null && modifiedContent !== diffData.modified && (
                           <Button 
                             variant="default" 
@@ -1042,6 +1098,7 @@ export default function Home() {
                           {historyMode === 'local' ? (
                               <ChronosHistoryList 
                                   snapshots={isFilteringBySelection ? selectionLocalHistory : fileHistory}
+                                  emptyMessage={isFilteringBySelection ? 'No snapshots contain the selection.' : undefined}
                                   selectedSnapshotId={selectedSnapshot?.id || null}
                                   pinnedId={pinnedVersion?.id || null}
                                   onSnapshotClick={onSnapshotClick}
@@ -1104,9 +1161,9 @@ export default function Home() {
                                               </div>
                                           </div>
                                       ))}
-                                      {gitHistory.length === 0 && (
+                                      {(isFilteringBySelection ? selectionGitHistory : gitHistory).length === 0 && (
                                           <div className="p-8 text-center text-muted-foreground text-xs italic">
-                                              No git history found for this file.
+                                              {isFilteringBySelection ? 'No commits changed the selection.' : 'No git history found for this file.'}
                                           </div>
                                       )}
                                   </div>
@@ -1177,16 +1234,17 @@ export default function Home() {
                               ) : (
                                   <DiffView 
                                       id={selectedSnapshot?.id || selectedCommit?.id}
-                                      original={diffData.original}
-                                      modified={diffData.modified}
-                                      readOnly={!diffData.savePath}
+                                      original={block ? linesOf(diffData.original, block.original) : diffData.original}
+                                      modified={block ? linesOf(diffData.modified, block.modified) : diffData.modified}
+                                      readOnly={!!block || !diffData.savePath}
+                                      lineOffsets={block && { original: block.original.start, modified: block.modified.start }}
                                       revision={diffData.revision}
                                       repoPath={repoPath}
                                       filePath={selectedFile}
                                       snapshots={fileHistory}
                                       language={getLanguageFromPath(selectedFile)}
                                       theme={theme === 'dark' ? 'vs-dark' : 'vs-light'}
-                                      onChange={(val) => setModifiedContent(val || '')}
+                                      onChange={(val) => { if (!block) setModifiedContent(val || ''); }}
                                       onSelectionChange={(range) => {
                                           setSelectedRange(range);
                                           if (range?.triggerSearch) {
